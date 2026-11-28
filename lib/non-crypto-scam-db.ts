@@ -629,6 +629,56 @@ function recalculateIdentity(summary: PaymentIdentitySummary): PaymentIdentitySu
   return summary;
 }
 
+function errorName(err: unknown): string {
+  const name = (err as { name?: unknown } | null)?.name;
+  return typeof name === 'string' && name ? name.slice(0, 60) : 'Error';
+}
+
+/** The write of a new report failed and the report is confirmed absent from storage: nothing was saved. */
+export class ReportNotStoredError extends Error {
+  constructor(readonly writeErrorName: string) {
+    super('Report was not stored');
+    this.name = 'ReportNotStoredError';
+  }
+}
+
+/** The write of a new report failed and storage could not say whether the report is there. */
+export class ReportStoreUnknownError extends Error {
+  constructor(readonly writeErrorName: string, readonly readErrorName: string) {
+    super('Report storage state is unknown');
+    this.name = 'ReportStoreUnknownError';
+  }
+}
+
+/**
+ * Write a new report and, when the write reports a failure, find out what storage holds.
+ *
+ * A failed PutObject does not say whether the object was stored: a refusal stored nothing, a lost
+ * answer may have stored it. The caller holds a 24-hour claim for this report (payment-report-abuse)
+ * and must know which it is, so the key is read back:
+ *   - the report is there  -> saved; return normally;
+ *   - the key is absent    -> ReportNotStoredError (the caller may let the person send again);
+ *   - the read fails too   -> ReportStoreUnknownError (the caller keeps the claim).
+ * The id is new and random, so an object under this key can only be this report.
+ */
+async function storeNewReport(id: string, report: NonCryptoScamReport): Promise<void> {
+  const key = `reports/${id}.json`;
+  try {
+    await s3Put(key, report);
+    return;
+  } catch (writeError) {
+    let stored: NonCryptoScamReport | null;
+    try {
+      stored = await s3Get<NonCryptoScamReport>(key);
+    } catch (readError) {
+      throw new ReportStoreUnknownError(errorName(writeError), errorName(readError));
+    }
+    if (!stored) throw new ReportNotStoredError(errorName(writeError));
+    if (stored.id !== id) throw new ReportStoreUnknownError(errorName(writeError), 'UnexpectedObject');
+    console.warn('[non-crypto-scam-db] report write reported a failure but the report is stored:', errorName(writeError));
+  }
+}
+
 export async function saveNonCryptoReport(input: {
   country?: string;
   rail: PaymentRail;
@@ -730,9 +780,16 @@ export async function saveNonCryptoReport(input: {
     status: 'pending',
   };
 
-  await s3Put(`reports/${id}.json`, report);
+  await storeNewReport(id, report);
 
-  const acceptedSummary = await s3Get<PaymentIdentitySummary>(`identities/${identity.hash}.json`);
+  // The report is saved from here on: nothing below may fail the submission. The summary is read
+  // only to describe the recipient in the answer; unreadable, the answer describes a first report.
+  let acceptedSummary: PaymentIdentitySummary | null = null;
+  try {
+    acceptedSummary = await s3Get<PaymentIdentitySummary>(`identities/${identity.hash}.json`);
+  } catch (err) {
+    console.error('[non-crypto-scam-db] report saved; recipient summary unreadable:', errorName(err));
+  }
   const pendingView: PaymentIdentitySummary = acceptedSummary || {
     identityHash: identity.hash,
     country: identity.country,

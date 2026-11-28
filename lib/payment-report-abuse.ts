@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
-import { checkRateLimit, claimOnce } from '@/lib/rate-limit';
+import { checkRateLimit, claimOnce, releaseClaim } from '@/lib/rate-limit';
 
 const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const TURNSTILE_ACTION = 'payment_report';
@@ -204,6 +204,36 @@ async function requireLimit(
   if (!result.success) throw new AbuseProtectionError(message, 429, code);
 }
 
+const DUPLICATE_CLAIM_NAME = 'non-crypto-scam-report-duplicate';
+
+/** The key of the 24-hour claim "this email about this recipient". */
+function duplicateClaimKey(reporterEmail: string, identityHash: string): string {
+  const emailKey = abuseHash('email', reporterEmail);
+  const identityKey = abuseHash('identity', identityHash);
+  return abuseHash('email-identity', `${emailKey}:${identityKey}`);
+}
+
+/**
+ * Give back the 24-hour duplicate claim that enforceReportLimits took for this
+ * request. For one case only: the report is confirmed absent from storage after
+ * a failed save, so "already received" would be untrue and would block the
+ * person for a day. The hourly and daily counters are not given back: a failed
+ * attempt still counts against them.
+ *
+ * Returns false when the claim could not be removed from the shared store; it
+ * then expires after 24 hours as before.
+ */
+export async function releaseDuplicateReportClaim(input: {
+  reporterEmail: string;
+  identityHash: string;
+}): Promise<boolean> {
+  const { released } = await releaseClaim(
+    duplicateClaimKey(input.reporterEmail, input.identityHash),
+    { name: DUPLICATE_CLAIM_NAME },
+  );
+  return released;
+}
+
 export async function enforceReportLimits(input: {
   ip: string;
   reporterEmail: string;
@@ -212,7 +242,7 @@ export async function enforceReportLimits(input: {
   const networkKey = abuseHash('network', input.ip);
   const emailKey = abuseHash('email', input.reporterEmail);
   const identityKey = abuseHash('identity', input.identityHash);
-  const duplicateKey = abuseHash('email-identity', `${emailKey}:${identityKey}`);
+  const duplicateKey = duplicateClaimKey(input.reporterEmail, input.identityHash);
 
   await requireLimit(
     networkKey,
@@ -247,7 +277,7 @@ export async function enforceReportLimits(input: {
     'identity_day_limit',
   );
   const duplicate = await claimOnce(duplicateKey, {
-    name: 'non-crypto-scam-report-duplicate',
+    name: DUPLICATE_CLAIM_NAME,
     ttlSec: 86400,
   });
   if (!duplicate.success) {

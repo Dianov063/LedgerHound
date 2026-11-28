@@ -4,6 +4,8 @@ import {
   COMMUNITY_LANGUAGES,
   normalizePaymentIdentifier,
   saveNonCryptoReport,
+  ReportNotStoredError,
+  ReportStoreUnknownError,
   REPORT_DESTINATIONS,
   SALE_CHANNELS,
   type EvidenceType,
@@ -19,6 +21,7 @@ import {
   authorizeReportSubmission,
   enforceReportLimits,
   getClientIp,
+  releaseDuplicateReportClaim,
   verifySubmissionSession,
 } from '@/lib/payment-report-abuse';
 
@@ -64,6 +67,8 @@ const VALID_EVIDENCE: EvidenceType[] = [
 ];
 
 export async function POST(req: NextRequest) {
+  // Set once this request holds the 24-hour claim "this email about this recipient".
+  let duplicateClaim: { reporterEmail: string; identityHash: string } | null = null;
   try {
     const ip = getClientIp(req.headers);
     const contentLength = Number(req.headers.get('content-length') || 0);
@@ -180,6 +185,7 @@ export async function POST(req: NextRequest) {
       reporterEmail: cleanReporterEmail,
       identityHash: identity.hash,
     });
+    duplicateClaim = { reporterEmail: cleanReporterEmail, identityHash: identity.hash };
 
     const result = await saveNonCryptoReport({
       country,
@@ -243,6 +249,19 @@ export async function POST(req: NextRequest) {
     if (abuseResponse) return abuseResponse;
     if (err instanceof SyntaxError) {
       return Response.json({ error: 'Report payload must be valid JSON.' }, { status: 400 });
+    }
+    if (err instanceof ReportNotStoredError) {
+      // Confirmed absent from storage. The claim taken above would refuse this person as
+      // "already received" for 24 hours although nothing was received, so it is given back.
+      // The session and the hourly/daily counters stay used: a retry needs a new security check.
+      const canRetry = duplicateClaim ? await releaseDuplicateReportClaim(duplicateClaim) : false;
+      console.error('[non-crypto-scam-database/report] report not stored:', err.writeErrorName, 'claim released:', canRetry);
+      return Response.json({ error: 'Failed to submit report', code: 'report_not_saved', canRetry }, { status: 503 });
+    }
+    if (err instanceof ReportStoreUnknownError) {
+      // The report may be in storage. The claim stays, so a retry cannot make a second record.
+      console.error('[non-crypto-scam-database/report] report storage state unknown:', err.writeErrorName, err.readErrorName);
+      return Response.json({ error: 'Failed to submit report', code: 'report_save_unknown' }, { status: 500 });
     }
     console.error('[non-crypto-scam-database/report]', err);
     return Response.json({ error: 'Failed to submit report' }, { status: 500 });

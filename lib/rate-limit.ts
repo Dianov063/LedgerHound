@@ -96,6 +96,36 @@ export async function checkRateLimit(
   return { ...checkMemory(`${name}:${identifier}`, limit, windowSec), backend: 'memory' };
 }
 
+function claimKey(name: string, identifier: string): string {
+  return `claim:${name}:${identifier}`;
+}
+
+/**
+ * Give back a claim taken with claimOnce. Only the request whose claimOnce
+ * succeeded may call this, and only when the work the claim stood for did not
+ * happen (a save that is confirmed to have stored nothing): inside the TTL no
+ * other request can hold the same claim, so nothing of another request is freed.
+ *
+ * Both stores are cleared: claimOnce may have fallen back to memory after
+ * Upstash had already stored the key. Never throws. `released: false` means the
+ * key may still be in Upstash, where it expires with its TTL as before.
+ */
+export async function releaseClaim(
+  identifier: string,
+  config: { name: string },
+): Promise<{ released: boolean }> {
+  const key = claimKey(config.name, identifier);
+  memClaims.delete(key);
+  if (!redis) return { released: true };
+  try {
+    await redis.del(key);
+    return { released: true };
+  } catch (err) {
+    console.warn(`[rate-limit] Upstash error releasing claim "${config.name}":`, err);
+    return { released: false };
+  }
+}
+
 /**
  * Atomically claim an identifier for an exact TTL. This is useful for
  * deduplication windows where fixed-window rate limiting can admit a request
@@ -105,7 +135,7 @@ export async function claimOnce(
   identifier: string,
   config: { name: string; ttlSec: number },
 ): Promise<{ success: boolean; backend: 'upstash' | 'memory' }> {
-  const key = `claim:${config.name}:${identifier}`;
+  const key = claimKey(config.name, identifier);
   if (redis) {
     try {
       const result = await redis.set(key, '1', { nx: true, ex: config.ttlSec });
