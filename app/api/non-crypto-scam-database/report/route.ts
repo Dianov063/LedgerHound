@@ -16,6 +16,7 @@ import {
   type SaleChannel,
 } from '@/lib/non-crypto-scam-db';
 import { sendPaymentReportVerification } from '@/lib/payment-safety-emails';
+import type { OwnedClaim } from '@/lib/rate-limit';
 import {
   abuseErrorResponse,
   authorizeReportSubmission,
@@ -68,7 +69,7 @@ const VALID_EVIDENCE: EvidenceType[] = [
 
 export async function POST(req: NextRequest) {
   // Set once this request holds the 24-hour claim "this email about this recipient".
-  let duplicateClaim: { reporterEmail: string; identityHash: string } | null = null;
+  let duplicateClaim: OwnedClaim | null = null;
   try {
     const ip = getClientIp(req.headers);
     const contentLength = Number(req.headers.get('content-length') || 0);
@@ -180,12 +181,11 @@ export async function POST(req: NextRequest) {
 
     const identity = normalizePaymentIdentifier(rail, cleanPaymentIdentifier, country);
     await authorizeReportSubmission(submissionToken, ip);
-    await enforceReportLimits({
+    duplicateClaim = await enforceReportLimits({
       ip,
       reporterEmail: cleanReporterEmail,
       identityHash: identity.hash,
     });
-    duplicateClaim = { reporterEmail: cleanReporterEmail, identityHash: identity.hash };
 
     const result = await saveNonCryptoReport({
       country,

@@ -71,7 +71,7 @@ async function submit(who: ReturnType<typeof person>, over: Record<string, unkno
 
 const storedReports = () => Array.from(s3Store.keys()).filter((key) => key.startsWith(REPORTS));
 const s3Failure = (name: string, status?: number) =>
-  Object.assign(new Error(name), { name, ...(status ? { $metadata: { httpStatusCode: status } } : {}) });
+  Object.assign(new Error(name), { name, ...(status ? { $metadata: { httpStatusCode: status, attempts: 1 } } : {}) });
 const isReportPut = (command: string, input: Record<string, unknown>) =>
   command === 'PutObjectCommand' && String(input.Key).startsWith(REPORTS);
 const isReportGet = (command: string, input: Record<string, unknown>) =>
@@ -168,6 +168,30 @@ describe('payment report: a save that failed', () => {
     // Saved, so the claim stays: no second record.
     expect((await submit(who)).body.code).toBe('duplicate_report');
     expect(storedReports()).toHaveLength(1);
+  });
+
+  it('a 404 after a timeout does not release a PUT which commits later', async () => {
+    const who = person();
+    let pending: Record<string, unknown> | undefined;
+    once(isReportPut, input => { pending = input; return s3Failure('TimeoutError'); });
+    const unknown = await submit(who);
+    expect(unknown.status).toBe(500);
+    expect(unknown.body.code).toBe('report_save_unknown');
+    expect(storedReports()).toEqual([]);
+    s3Store.set(String(pending!.Key), { body:String(pending!.Body),modified:new Date(),input:pending!,etag:'"late-write"' });
+    expect((await submit(who)).body.code).toBe('duplicate_report');
+    expect(storedReports()).toHaveLength(1);
+  });
+
+  it.each([
+    s3Failure('InternalError',500), s3Failure('SlowDown',503),
+    Object.assign(s3Failure('AccessDenied',403), { $metadata:{httpStatusCode:403,attempts:2} }),
+    Object.assign(s3Failure('AccessDenied',403), { $metadata:{httpStatusCode:403} }),
+    s3Failure('UnexpectedError',400),
+  ])('keeps the claim after an absent read with an ambiguous PUT: %s', async error => {
+    const who=person();once(isReportPut,()=>error);
+    expect((await submit(who)).body.code).toBe('report_save_unknown');
+    expect((await submit(who)).body.code).toBe('duplicate_report');
   });
 
   it('keeps the claim when it cannot tell whether the report was stored', async () => {

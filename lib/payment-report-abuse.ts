@@ -1,5 +1,5 @@
 import { createHash, createHmac, randomUUID, timingSafeEqual } from 'crypto';
-import { checkRateLimit, claimOnce, releaseClaim } from '@/lib/rate-limit';
+import { checkRateLimit, claimOwned, releaseOwnedClaim, type OwnedClaim } from '@/lib/rate-limit';
 
 const TURNSTILE_VERIFY_URL = 'https://challenges.cloudflare.com/turnstile/v0/siteverify';
 const TURNSTILE_ACTION = 'payment_report';
@@ -215,22 +215,17 @@ function duplicateClaimKey(reporterEmail: string, identityHash: string): string 
 
 /**
  * Give back the 24-hour duplicate claim that enforceReportLimits took for this
- * request. For one case only: the report is confirmed absent from storage after
- * a failed save, so "already received" would be untrue and would block the
+ * request. For one case only: the sole PUT was explicitly rejected and its key
+ * is absent, so "already received" would be untrue and would block the
  * person for a day. The hourly and daily counters are not given back: a failed
  * attempt still counts against them.
  *
- * Returns false when the claim could not be removed from the shared store; it
- * then expires after 24 hours as before.
+ * The owner receipt prevents a stale request from deleting a successor after
+ * expiry/reacquisition. Returns false when deletion is unconfirmed or ownership
+ * changed; a shared claim otherwise expires after 24 hours as before.
  */
-export async function releaseDuplicateReportClaim(input: {
-  reporterEmail: string;
-  identityHash: string;
-}): Promise<boolean> {
-  const { released } = await releaseClaim(
-    duplicateClaimKey(input.reporterEmail, input.identityHash),
-    { name: DUPLICATE_CLAIM_NAME },
-  );
+export async function releaseDuplicateReportClaim(claim: OwnedClaim): Promise<boolean> {
+  const { released } = await releaseOwnedClaim(claim);
   return released;
 }
 
@@ -238,7 +233,7 @@ export async function enforceReportLimits(input: {
   ip: string;
   reporterEmail: string;
   identityHash: string;
-}): Promise<void> {
+}): Promise<OwnedClaim> {
   const networkKey = abuseHash('network', input.ip);
   const emailKey = abuseHash('email', input.reporterEmail);
   const identityKey = abuseHash('identity', input.identityHash);
@@ -276,17 +271,21 @@ export async function enforceReportLimits(input: {
     'This recipient has received an unusually high number of reports today. Try again later.',
     'identity_day_limit',
   );
-  const duplicate = await claimOnce(duplicateKey, {
+  const duplicate = await claimOwned(duplicateKey, {
     name: DUPLICATE_CLAIM_NAME,
     ttlSec: 86400,
   });
-  if (!duplicate.success) {
+  if (duplicate.unavailable) {
+    throw new AbuseProtectionError('Report protection is temporarily unavailable. Try again later.', 503, 'duplicate_guard_unavailable');
+  }
+  if (!duplicate.success || !duplicate.claim) {
     throw new AbuseProtectionError(
       'A report from this email about this recipient was already received in the last 24 hours.',
       429,
       'duplicate_report',
     );
   }
+  return duplicate.claim;
 }
 
 export function abuseErrorResponse(error: unknown): Response | null {

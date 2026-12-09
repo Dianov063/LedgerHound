@@ -46,10 +46,12 @@ function getUpstashLimiter(name: string, limit: number, windowSec: number): Rate
 // ── In-memory fallback (process-local fixed window) ──
 const memStore = new Map<string, { count: number; reset: number }>();
 const memClaims = new Map<string, number>();
+const ownedClaims = new Map<string, { owner: string; expiresAt: number }>();
 setInterval(() => {
   const now = Date.now();
   Array.from(memStore.entries()).forEach(([k, v]) => { if (v.reset <= now) memStore.delete(k); });
   Array.from(memClaims.entries()).forEach(([k, expiresAt]) => { if (expiresAt <= now) memClaims.delete(k); });
+  Array.from(ownedClaims.entries()).forEach(([k, v]) => { if (v.expiresAt <= now) ownedClaims.delete(k); });
 }, 600000).unref?.();
 
 function checkMemory(key: string, limit: number, windowSec: number): { success: boolean; remaining: number } {
@@ -100,28 +102,59 @@ function claimKey(name: string, identifier: string): string {
   return `claim:${name}:${identifier}`;
 }
 
-/**
- * Give back a claim taken with claimOnce. Only the request whose claimOnce
- * succeeded may call this, and only when the work the claim stood for did not
- * happen (a save that is confirmed to have stored nothing): inside the TTL no
- * other request can hold the same claim, so nothing of another request is freed.
- *
- * Both stores are cleared: claimOnce may have fallen back to memory after
- * Upstash had already stored the key. Never throws. `released: false` means the
- * key may still be in Upstash, where it expires with its TTL as before.
+export interface OwnedClaim {
+  key: string;
+  owner: string;
+  backend: 'upstash' | 'memory';
+}
+
+/** Releasable duplicate guards need a receipt, unlike permanent claimOnce.
+ * An ambiguous shared-store SET must not fall back to an independent local
+ * claim: another worker may already hold the shared key. No token is logged.
  */
-export async function releaseClaim(
+export async function claimOwned(
   identifier: string,
-  config: { name: string },
-): Promise<{ released: boolean }> {
+  config: { name: string; ttlSec: number },
+): Promise<{ success: boolean; claim?: OwnedClaim; unavailable?: boolean }> {
   const key = claimKey(config.name, identifier);
-  memClaims.delete(key);
-  if (!redis) return { released: true };
-  try {
-    await redis.del(key);
+  const owner = globalThis.crypto.randomUUID();
+  if (redis) {
+    try {
+      const result = await redis.set(key, owner, { nx: true, ex: config.ttlSec });
+      if (result === 'OK') return { success: true, claim: { key, owner, backend: 'upstash' } };
+      if (result === null) return { success: false };
+      return { success: false, unavailable: true };
+    } catch {
+      console.warn('[rate-limit] Shared duplicate claim could not be confirmed');
+      return { success: false, unavailable: true };
+    }
+  }
+  const now = Date.now();
+  if ((memClaims.get(key) || 0) > now || (ownedClaims.get(key)?.expiresAt || 0) > now) return { success: false };
+  ownedClaims.set(key, { owner, expiresAt: now + config.ttlSec * 1000 });
+  return { success: true, claim: { key, owner, backend: 'memory' } };
+}
+
+// Atomic value check + delete: a late release must never delete a successor's
+// claim after TTL expiry, or a key recreated while an earlier release timed out.
+export const RELEASE_OWNED_CLAIM_SCRIPT = `local value = redis.call('GET', KEYS[1])
+if not value then return 1 end
+if value == ARGV[1] then return redis.call('DEL', KEYS[1]) end
+return 0`;
+
+export async function releaseOwnedClaim(claim: OwnedClaim): Promise<{ released: boolean }> {
+  if (claim.backend === 'memory') {
+    const current = ownedClaims.get(claim.key);
+    if (!current) return { released: true };
+    if (current.owner !== claim.owner) return { released: false };
+    ownedClaims.delete(claim.key);
     return { released: true };
-  } catch (err) {
-    console.warn(`[rate-limit] Upstash error releasing claim "${config.name}":`, err);
+  }
+  if (!redis) return { released: false };
+  try {
+    return { released: await redis.eval(RELEASE_OWNED_CLAIM_SCRIPT, [claim.key], [claim.owner]) === 1 };
+  } catch {
+    console.warn('[rate-limit] Duplicate claim release could not be confirmed');
     return { released: false };
   }
 }

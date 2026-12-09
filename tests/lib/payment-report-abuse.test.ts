@@ -36,7 +36,7 @@ describe('payment report abuse protection', () => {
       reporterEmail: `reporter-${suffix}@example.com`,
       identityHash: `identity-${suffix}`,
     };
-    await expect(enforceReportLimits(input)).resolves.toBeUndefined();
+    await expect(enforceReportLimits(input)).resolves.toMatchObject({ backend: 'memory', owner: expect.any(String) });
     await expect(enforceReportLimits(input)).rejects.toMatchObject({ code: 'duplicate_report' });
   });
 });

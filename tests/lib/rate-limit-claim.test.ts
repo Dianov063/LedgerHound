@@ -1,179 +1,140 @@
-/**
- * Package 70: releaseClaim gives back a claim taken with claimOnce, in the in-memory store and in
- * Upstash. The Upstash client is a stand-in; no network is used.
- */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { enforceReportLimits, releaseDuplicateReportClaim } from '@/lib/payment-report-abuse';
-
-const upstash = vi.hoisted(() => ({
-  keys: new Map<string, string>(),
-  calls: [] as { op: string; key: string }[],
-  failSet: false,
-  failDel: false,
-  /** The key is stored and the answer is lost. */
-  loseSetAnswer: false,
-}));
-
-vi.mock('@upstash/redis', () => ({
-  Redis: class {
-    async set(key: string, value: string, options: { nx?: boolean }) {
-      upstash.calls.push({ op: 'set', key });
-      if (upstash.failSet) throw new Error('upstash unreachable');
-      if (options.nx && upstash.keys.has(key)) return null;
-      upstash.keys.set(key, value);
-      if (upstash.loseSetAnswer) throw new Error('upstash answer lost');
+const redis = vi.hoisted(() => ({ keys: new Map<string, string>(), failSet: false, loseSet: false, failEval: false, loseEval: false, evalCalls: [] as {
+    script: string;
+    keys: string[];
+    args: string[];
+  }[] }));
+vi.mock('@upstash/redis', () => ({ Redis: class {
+    async set(key: string, owner: string, options: {
+      nx?: boolean;
+    }) {
+      if (redis.failSet)
+        throw Error('offline');
+      if (options.nx && redis.keys.has(key))
+        return null;
+      redis.keys.set(key, owner);
+      if (redis.loseSet)
+        throw Error('lost answer');
       return 'OK';
     }
-    async del(key: string) {
-      upstash.calls.push({ op: 'del', key });
-      if (upstash.failDel) throw new Error('upstash unreachable');
-      return upstash.keys.delete(key) ? 1 : 0;
+    async eval(script: string, keys: string[], args: string[]) {
+      redis.evalCalls.push({ script, keys, args });
+      if (redis.failEval)
+        throw Error('offline');
+      const value = redis.keys.get(keys[0]);
+      if (value && value !== args[0])
+        return 0;
+      redis.keys.delete(keys[0]);
+      if (redis.loseEval)
+        throw Error('lost delete answer');
+      return 1;
     }
-  },
-}));
-vi.mock('@upstash/ratelimit', () => ({
-  Ratelimit: class {
+  } }));
+vi.mock('@upstash/ratelimit', () => ({ Ratelimit: class {
     static fixedWindow() { return {}; }
     async limit() { return { success: true, remaining: 1 }; }
-  },
-}));
-
-const CONFIG = { name: 'package70-test', ttlSec: 3600 };
-let serial = 0;
-const id = () => `claim-${Date.now().toString(36)}-${++serial}`;
-
-async function load(withUpstash: boolean) {
+  } }));
+const config = { name: 'payment-report-claim-test', ttlSec: 86400 };
+async function load(shared: boolean) {
   vi.resetModules();
-  if (withUpstash) {
-    process.env.UPSTASH_REDIS_REST_URL = 'https://upstash.invalid';
-    process.env.UPSTASH_REDIS_REST_TOKEN = 'fictional-token';
-  } else {
+  if (shared) {
+    process.env.UPSTASH_REDIS_REST_URL = 'https://example.invalid';
+    process.env.UPSTASH_REDIS_REST_TOKEN = 'fictional';
+  }
+  else {
     delete process.env.UPSTASH_REDIS_REST_URL;
     delete process.env.UPSTASH_REDIS_REST_TOKEN;
   }
   return import('@/lib/rate-limit');
 }
-
-beforeEach(() => {
-  upstash.keys.clear();
-  upstash.calls.length = 0;
-  upstash.failSet = upstash.failDel = upstash.loseSetAnswer = false;
-  vi.spyOn(console, 'warn').mockImplementation(() => {});
-});
-afterEach(() => {
-  delete process.env.UPSTASH_REDIS_REST_URL;
-  delete process.env.UPSTASH_REDIS_REST_TOKEN;
-});
-
-describe('releaseClaim, in-memory store', () => {
-  it('lets the identifier be claimed again, and only that identifier', async () => {
-    const { claimOnce, releaseClaim } = await load(false);
-    const a = id(), b = id();
-    expect((await claimOnce(a, CONFIG)).success).toBe(true);
-    expect((await claimOnce(b, CONFIG)).success).toBe(true);
-    expect((await claimOnce(a, CONFIG)).success).toBe(false);
-
-    expect(await releaseClaim(a, CONFIG)).toEqual({ released: true });
-    expect((await claimOnce(a, CONFIG)).success).toBe(true);
-    expect((await claimOnce(b, CONFIG)).success).toBe(false);
-    expect(upstash.calls).toEqual([]);
+beforeEach(() => { redis.keys.clear(); redis.evalCalls.length = 0; redis.failSet = redis.loseSet = redis.failEval = redis.loseEval = false; vi.spyOn(console, 'warn').mockImplementation(() => { }); });
+afterEach(() => { vi.restoreAllMocks(); delete process.env.UPSTASH_REDIS_REST_URL; delete process.env.UPSTASH_REDIS_REST_TOKEN; });
+describe.each([false, true])('owner-bound duplicate claims (shared=%s)', shared => {
+  it('releases only the exact owner/scope and cannot remove a successor', async () => {
+    const m = await load(shared);
+    const a = (await m.claimOwned('a', config)).claim!;
+    const b = (await m.claimOwned('b', config)).claim!;
+    expect((await m.claimOwned('a', config)).success).toBe(false);
+    expect(await m.releaseOwnedClaim({ ...a, owner: 'another-owner' })).toEqual({ released: false });
+    expect((await m.claimOwned('a', config)).success).toBe(false);
+    expect(await m.releaseOwnedClaim(a)).toEqual({ released: true });
+    const next = (await m.claimOwned('a', config)).claim!;
+    expect(next.owner).not.toBe(a.owner);
+    expect(await m.releaseOwnedClaim(a)).toEqual({ released: false });
+    expect((await m.claimOwned('a', config)).success).toBe(false);
+    expect((await m.claimOwned('b', config)).success).toBe(false);
+    expect(await m.releaseOwnedClaim(b)).toEqual({ released: true });
   });
-
-  it('does not free a claim of the same identifier under another name', async () => {
-    const { claimOnce, releaseClaim } = await load(false);
-    const a = id();
-    await claimOnce(a, CONFIG);
-    await releaseClaim(a, { name: 'another-claim' });
-    expect((await claimOnce(a, CONFIG)).success).toBe(false);
+  it('repeating removal of an absent key is harmless', async () => {
+    const m = await load(shared);
+    const a = (await m.claimOwned('a', config)).claim!;
+    expect(await m.releaseOwnedClaim(a)).toEqual({ released: true });
+    expect(await m.releaseOwnedClaim(a)).toEqual({ released: true });
   });
-
-  it('is harmless for a claim that was never taken', async () => {
-    const { claimOnce, releaseClaim } = await load(false);
-    const a = id();
-    expect(await releaseClaim(a, CONFIG)).toEqual({ released: true });
-    expect((await claimOnce(a, CONFIG)).success).toBe(true);
+  it('an expired old request cannot remove a renewed claim', async () => {
+    const m = await load(shared);
+    let now = 2000000000000;
+    vi.spyOn(Date, 'now').mockImplementation(() => now);
+    const old = (await m.claimOwned('a', config)).claim!;
+    now += 86400001;
+    if (shared)
+      redis.keys.delete(old.key);
+    expect((await m.claimOwned('a', config)).claim).toBeDefined();
+    expect(await m.releaseOwnedClaim(old)).toEqual({ released: false });
+    expect((await m.claimOwned('a', config)).success).toBe(false);
   });
 });
-
-describe('releaseClaim, Upstash', () => {
-  it('deletes exactly the key claimOnce set', async () => {
-    const { claimOnce, releaseClaim } = await load(true);
-    const a = id();
-    expect(await claimOnce(a, CONFIG)).toEqual({ success: true, backend: 'upstash' });
-    expect((await claimOnce(a, CONFIG)).success).toBe(false);
-    expect(await releaseClaim(a, CONFIG)).toEqual({ released: true });
-    const key = `claim:${CONFIG.name}:${a}`;
-    expect(upstash.calls).toEqual([{ op: 'set', key }, { op: 'set', key }, { op: 'del', key }]);
-    expect(upstash.keys.size).toBe(0);
-    expect(await claimOnce(a, CONFIG)).toEqual({ success: true, backend: 'upstash' });
+describe('shared-store ambiguity and compatibility', () => {
+  it.each([false, true])('never falls back to memory after failed/ambiguous SET (stored=%s)', async (stored) => {
+    const m = await load(true);
+    redis.failSet = !stored;
+    redis.loseSet = stored;
+    expect(await m.claimOwned('a', config)).toEqual({ success: false, unavailable: true });
+    redis.failSet = redis.loseSet = false;
+    expect((await m.claimOwned('a', config)).success).toBe(!stored);
   });
-
-  it('reports a release that Upstash did not confirm, without throwing; the claim then stays', async () => {
-    const { claimOnce, releaseClaim } = await load(true);
-    const a = id();
-    await claimOnce(a, CONFIG);
-    upstash.failDel = true;
-    expect(await releaseClaim(a, CONFIG)).toEqual({ released: false });
-    upstash.failDel = false;
-    expect((await claimOnce(a, CONFIG)).success).toBe(false);
+  it('a retry of a lost delete answer leaves the successor in place', async () => {
+    const m = await load(true);
+    const old = (await m.claimOwned('a', config)).claim!;
+    redis.loseEval = true;
+    expect(await m.releaseOwnedClaim(old)).toEqual({ released: false });
+    redis.loseEval = false;
+    const next = (await m.claimOwned('a', config)).claim!;
+    expect(await m.releaseOwnedClaim(old)).toEqual({ released: false });
+    expect(redis.keys.get(next.key)).toBe(next.owner);
+    expect((await m.claimOwned('a', config)).success).toBe(false);
   });
-
-  it('clears both stores when the claim fell back to memory after Upstash had stored the key', async () => {
-    const { claimOnce, releaseClaim } = await load(true);
-    const a = id();
-    upstash.loseSetAnswer = true;
-    expect(await claimOnce(a, CONFIG)).toEqual({ success: true, backend: 'memory' });
-    upstash.loseSetAnswer = false;
-    expect(upstash.keys.size).toBe(1);
-
-    expect(await releaseClaim(a, CONFIG)).toEqual({ released: true });
-    expect(upstash.keys.size).toBe(0);
-    expect(await claimOnce(a, CONFIG)).toEqual({ success: true, backend: 'upstash' });
+  it('uses exact compare-and-delete and reports unconfirmed EVAL', async () => {
+    const m = await load(true);
+    const a = (await m.claimOwned('a', config)).claim!;
+    redis.failEval = true;
+    expect(await m.releaseOwnedClaim(a)).toEqual({ released: false });
+    expect(redis.evalCalls[0]).toEqual({ script: m.RELEASE_OWNED_CLAIM_SCRIPT, keys: [a.key], args: [a.owner] });
+    expect(m.RELEASE_OWNED_CLAIM_SCRIPT).toContain('value == ARGV[1]');
+    redis.failEval = false;
+    expect((await m.claimOwned('a', config)).success).toBe(false);
   });
-
-  it('clears a memory-only claim when Upstash is unreachable for both calls', async () => {
-    const { claimOnce, releaseClaim } = await load(true);
-    const a = id();
-    upstash.failSet = upstash.failDel = true;
-    expect(await claimOnce(a, CONFIG)).toEqual({ success: true, backend: 'memory' });
-    expect(await releaseClaim(a, CONFIG)).toEqual({ released: false });
-    // Not confirmed in Upstash, but the local claim is gone: the next attempt is decided by the stores as they are.
-    expect(await claimOnce(a, CONFIG)).toEqual({ success: true, backend: 'memory' });
+  it('honors old production value-1 claims until their existing TTL', async () => {
+    const m = await load(true);
+    expect((await m.claimOnce('a', config)).success).toBe(true);
+    expect(await m.claimOwned('a', config)).toEqual({ success: false });
+  });
+  it('reports unavailable guard through the abuse layer', async () => {
+    await load(true);
+    redis.failSet = true;
+    const abuse = await import('@/lib/payment-report-abuse');
+    await expect(abuse.enforceReportLimits({ ip: '192.0.2.23', reporterEmail: 'person@example.invalid', identityHash: 'fake' })).rejects.toMatchObject({ code: 'duplicate_guard_unavailable', status: 503 });
   });
 });
-
-describe('releaseDuplicateReportClaim', () => {
-  // Separate tests and networks: an email may report 3 times a day and a network 5 times an hour,
-  // and those counters are checked before the claim.
-  it('frees the claim enforceReportLimits took, and not the claim of another email about the same recipient', async () => {
-    const tag = id();
-    const mine = { ip: '192.0.2.71', reporterEmail: `reporter-${tag}@example.invalid`, identityHash: `identity-${tag}` };
-    const otherEmail = { ...mine, ip: '192.0.2.73', reporterEmail: `other-${tag}@example.invalid` };
-    await enforceReportLimits(mine);
-    await enforceReportLimits(otherEmail);
-
-    expect(await releaseDuplicateReportClaim({ reporterEmail: mine.reporterEmail, identityHash: mine.identityHash })).toBe(true);
-    await expect(enforceReportLimits(mine)).resolves.toBeUndefined();
-    await expect(enforceReportLimits(mine)).rejects.toMatchObject({ code: 'duplicate_report' });
-    await expect(enforceReportLimits(otherEmail)).rejects.toMatchObject({ code: 'duplicate_report' });
-  });
-
-  it('does not free the claim of the same email about another recipient', async () => {
-    const tag = id();
-    const mine = { ip: '192.0.2.75', reporterEmail: `reporter-${tag}@example.invalid`, identityHash: `identity-${tag}` };
-    const otherRecipient = { ...mine, ip: '192.0.2.74', identityHash: `other-identity-${tag}` };
-    await enforceReportLimits(mine);
-    await enforceReportLimits(otherRecipient);
-
-    expect(await releaseDuplicateReportClaim({ reporterEmail: mine.reporterEmail, identityHash: mine.identityHash })).toBe(true);
-    await expect(enforceReportLimits(otherRecipient)).rejects.toMatchObject({ code: 'duplicate_report' });
-  });
-
-  it('matches the email as enforceReportLimits does: case and outer spaces do not matter', async () => {
-    const tag = id();
-    const input = { ip: '192.0.2.72', reporterEmail: `reporter-${tag}@example.invalid`, identityHash: `identity-${tag}` };
-    await enforceReportLimits(input);
-    expect(await releaseDuplicateReportClaim({ reporterEmail: `  REPORTER-${tag}@Example.Invalid `, identityHash: input.identityHash })).toBe(true);
-    await expect(enforceReportLimits(input)).resolves.toBeUndefined();
+describe('payment claim receipt', () => {
+  it('releases only the acquired email/recipient claim', async () => {
+    await load(false);
+    const abuse = await import('@/lib/payment-report-abuse');
+    const input = { ip: '192.0.2.51', reporterEmail: 'person@example.invalid', identityHash: 'fake' };
+    const mine = await abuse.enforceReportLimits(input);
+    await abuse.enforceReportLimits({ ...input, ip: '192.0.2.52', reporterEmail: 'other@example.invalid' });
+    expect(await abuse.releaseDuplicateReportClaim(mine)).toBe(true);
+    expect((await abuse.enforceReportLimits(input)).owner).not.toBe(mine.owner);
+    await expect(abuse.enforceReportLimits({ ...input, ip: '192.0.2.53', reporterEmail: 'other@example.invalid' })).rejects.toMatchObject({ code: 'duplicate_report' });
   });
 });

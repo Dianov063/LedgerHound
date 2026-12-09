@@ -650,6 +650,22 @@ export class ReportStoreUnknownError extends Error {
   }
 }
 
+/** Only an explicit rejection of the sole SDK attempt proves this PUT could
+ * not still commit later. A 404 read after timeout/5xx is only a snapshot: it
+ * does not fence an in-flight PUT or an earlier SDK attempt.
+ */
+function definitelyRejectedPut(error: unknown): boolean {
+  const e = error as { name?: string; $metadata?: { attempts?: number; httpStatusCode?: number } };
+  if (e?.$metadata?.attempts !== 1) return false;
+  const codes: Record<string, number> = {
+    AccessDenied: 403, InvalidAccessKeyId: 403, SignatureDoesNotMatch: 403,
+    ExpiredToken: 400, InvalidToken: 400, AuthorizationHeaderMalformed: 400,
+    InvalidArgument: 400, InvalidRequest: 400, BadDigest: 400, InvalidDigest: 400,
+    NoSuchBucket: 404, EntityTooLarge: 400,
+  };
+  return !!e.name && codes[e.name] !== undefined && codes[e.name] === e.$metadata.httpStatusCode;
+}
+
 /**
  * Write a new report and, when the write reports a failure, find out what storage holds.
  *
@@ -657,7 +673,8 @@ export class ReportStoreUnknownError extends Error {
  * answer may have stored it. The caller holds a 24-hour claim for this report (payment-report-abuse)
  * and must know which it is, so the key is read back:
  *   - the report is there  -> saved; return normally;
- *   - the key is absent    -> ReportNotStoredError (the caller may let the person send again);
+ *   - the key is absent AND the only PUT was explicitly rejected -> ReportNotStoredError;
+ *   - the key is absent after an ambiguous PUT -> ReportStoreUnknownError (keep the claim);
  *   - the read fails too   -> ReportStoreUnknownError (the caller keeps the claim).
  * The id is new and random, so an object under this key can only be this report.
  */
@@ -673,7 +690,10 @@ async function storeNewReport(id: string, report: NonCryptoScamReport): Promise<
     } catch (readError) {
       throw new ReportStoreUnknownError(errorName(writeError), errorName(readError));
     }
-    if (!stored) throw new ReportNotStoredError(errorName(writeError));
+    if (!stored) {
+      if (definitelyRejectedPut(writeError)) throw new ReportNotStoredError(errorName(writeError));
+      throw new ReportStoreUnknownError(errorName(writeError), 'PendingWriteNotRuledOut');
+    }
     if (stored.id !== id) throw new ReportStoreUnknownError(errorName(writeError), 'UnexpectedObject');
     console.warn('[non-crypto-scam-db] report write reported a failure but the report is stored:', errorName(writeError));
   }
