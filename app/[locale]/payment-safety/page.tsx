@@ -1,5 +1,8 @@
 'use client';
 
+import { PAYMENT_RAIL_OPTIONS as RAILS, CATEGORY_OPTIONS as CATEGORIES, SALE_CHANNEL_OPTIONS, REPORT_DESTINATION_OPTIONS, ISO_COUNTRY_CODES, PROVIDER_RECOVERY, type PaymentRail, type ScamCategory, type SaleChannel, type ReportDestination } from '@/lib/payment-report-fields';
+import { REPORT_DRAFT_STORAGE_KEY, REPORT_STEP_COUNT, type PaymentReportDraft } from '@/lib/payment-report-draft';
+
 import { FormEvent, useEffect, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useLocale } from 'next-intl';
@@ -31,54 +34,6 @@ import {
   ShieldCheck,
 } from 'lucide-react';
 
-type PaymentRail =
-  | 'zelle'
-  | 'cashapp'
-  | 'venmo'
-  | 'paypal'
-  | 'apple_cash'
-  | 'chime'
-  | 'wise'
-  | 'revolut'
-  | 'iban'
-  | 'bank_account'
-  | 'phone'
-  | 'email'
-  | 'social_handle'
-  | 'marketplace_profile'
-  | 'other';
-
-type ScamCategory =
-  | 'non_delivery_goods'
-  | 'fake_service'
-  | 'deposit_advance_fee'
-  | 'rental_scam'
-  | 'ticket_scam'
-  | 'marketplace_scam'
-  | 'employment_scam'
-  | 'other';
-
-type SaleChannel =
-  | 'facebook_marketplace'
-  | 'instagram'
-  | 'tiktok'
-  | 'craigslist'
-  | 'offerup'
-  | 'nextdoor'
-  | 'telegram'
-  | 'discord'
-  | 'direct_website'
-  | 'text_message'
-  | 'other';
-
-type ReportDestination =
-  | 'payment_provider'
-  | 'bank_or_card_issuer'
-  | 'marketplace'
-  | 'ftc'
-  | 'state_attorney_general'
-  | 'ic3';
-
 interface IdentityView {
   identityHash: string;
   country: string;
@@ -108,48 +63,11 @@ interface PublicStats {
   paymentProofReports: number;
 }
 
-const RAILS: { value: PaymentRail; label: string }[] = [
-  { value: 'zelle', label: 'Zelle' },
-  { value: 'cashapp', label: 'Cash App' },
-  { value: 'venmo', label: 'Venmo' },
-  { value: 'paypal', label: 'PayPal' },
-  { value: 'apple_cash', label: 'Apple Cash' },
-  { value: 'chime', label: 'Chime' },
-  { value: 'wise', label: 'Wise' },
-  { value: 'revolut', label: 'Revolut' },
-  { value: 'iban', label: 'IBAN' },
-  { value: 'bank_account', label: 'Bank account' },
-  { value: 'phone', label: 'Phone' },
-  { value: 'email', label: 'Email' },
-  { value: 'social_handle', label: 'Social handle' },
-  { value: 'marketplace_profile', label: 'Marketplace profile' },
-  { value: 'other', label: 'Other' },
-];
 
-const CATEGORIES: { value: ScamCategory; label: string }[] = [
-  { value: 'non_delivery_goods', label: 'Goods not delivered' },
-  { value: 'fake_service', label: 'Fake service' },
-  { value: 'deposit_advance_fee', label: 'Deposit / advance fee' },
-  { value: 'rental_scam', label: 'Rental scam' },
-  { value: 'ticket_scam', label: 'Ticket scam' },
-  { value: 'marketplace_scam', label: 'Marketplace scam' },
-  { value: 'employment_scam', label: 'Employment scam' },
-  { value: 'other', label: 'Other' },
-];
 
-const SALE_CHANNEL_OPTIONS: { value: SaleChannel; label: string }[] = [
-  { value: 'facebook_marketplace', label: 'Facebook Marketplace' },
-  { value: 'instagram', label: 'Instagram' },
-  { value: 'tiktok', label: 'TikTok' },
-  { value: 'craigslist', label: 'Craigslist' },
-  { value: 'offerup', label: 'OfferUp' },
-  { value: 'nextdoor', label: 'Nextdoor' },
-  { value: 'telegram', label: 'Telegram' },
-  { value: 'discord', label: 'Discord' },
-  { value: 'direct_website', label: 'Website' },
-  { value: 'text_message', label: 'Text message' },
-  { value: 'other', label: 'Other' },
-];
+
+
+
 
 const US_STATE_CODES = [
   'AL', 'AK', 'AZ', 'AR', 'CA', 'CO', 'CT', 'DE', 'DC', 'FL', 'GA', 'HI', 'ID', 'IL', 'IN', 'IA',
@@ -158,75 +76,15 @@ const US_STATE_CODES = [
   'WV', 'WI', 'WY', 'PR',
 ];
 
-const REPORT_DESTINATION_OPTIONS: { value: ReportDestination; label: string }[] = [
-  { value: 'payment_provider', label: 'Payment app' },
-  { value: 'bank_or_card_issuer', label: 'Bank or card issuer' },
-  { value: 'marketplace', label: 'Marketplace' },
-  { value: 'ftc', label: 'FTC' },
-  { value: 'state_attorney_general', label: 'State attorney general' },
-  { value: 'ic3', label: 'IC3' },
-];
 
-const PROVIDER_RECOVERY: Partial<Record<PaymentRail, { instruction: string; href: string; linkLabel: string }>> = {
-  zelle: {
-    instruction: 'Contact the bank or credit union that provides your Zelle service immediately.',
-    href: 'https://www.zellepay.com/safety-education/zeller-safety-101',
-    linkLabel: 'Zelle safety guidance',
-  },
-  cashapp: {
-    instruction: 'Open the payment, choose Report an Issue, then I was scammed.',
-    href: 'https://cash.app/outsmart-scams',
-    linkLabel: 'Cash App scam reporting',
-  },
-  venmo: {
-    instruction: 'Open Venmo support from the app and report the payment and recipient profile.',
-    href: 'https://help.venmo.com/cs/contact-us',
-    linkLabel: 'Contact Venmo',
-  },
-  paypal: {
-    instruction: 'Open a dispute in the PayPal Resolution Center if the transaction is eligible.',
-    href: 'https://www.paypal.com/disputes/',
-    linkLabel: 'PayPal Resolution Center',
-  },
-  apple_cash: {
-    instruction: 'Review the transaction and contact an Apple Cash Specialist at Green Dot Bank.',
-    href: 'https://support.apple.com/en-us/117946',
-    linkLabel: 'Apple Cash transaction help',
-  },
-  chime: {
-    instruction: 'Contact Chime support and report the Pay Anyone transfer.',
-    href: 'https://help.chime.com/can-i-file-a-dispute-for-a-pay-anyone-transfer-b7e0ebd3',
-    linkLabel: 'Chime Pay Anyone help',
-  },
-};
 
-const ISO_COUNTRY_CODES = [
-  'AD', 'AE', 'AF', 'AG', 'AI', 'AL', 'AM', 'AO', 'AQ', 'AR', 'AS', 'AT', 'AU', 'AW', 'AX', 'AZ',
-  'BA', 'BB', 'BD', 'BE', 'BF', 'BG', 'BH', 'BI', 'BJ', 'BL', 'BM', 'BN', 'BO', 'BQ', 'BR', 'BS',
-  'BT', 'BV', 'BW', 'BY', 'BZ', 'CA', 'CC', 'CD', 'CF', 'CG', 'CH', 'CI', 'CK', 'CL', 'CM', 'CN',
-  'CO', 'CR', 'CU', 'CV', 'CW', 'CX', 'CY', 'CZ', 'DE', 'DJ', 'DK', 'DM', 'DO', 'DZ', 'EC', 'EE',
-  'EG', 'EH', 'ER', 'ES', 'ET', 'FI', 'FJ', 'FK', 'FM', 'FO', 'FR', 'GA', 'GB', 'GD', 'GE', 'GF',
-  'GG', 'GH', 'GI', 'GL', 'GM', 'GN', 'GP', 'GQ', 'GR', 'GS', 'GT', 'GU', 'GW', 'GY', 'HK', 'HM',
-  'HN', 'HR', 'HT', 'HU', 'ID', 'IE', 'IL', 'IM', 'IN', 'IO', 'IQ', 'IR', 'IS', 'IT', 'JE', 'JM',
-  'JO', 'JP', 'KE', 'KG', 'KH', 'KI', 'KM', 'KN', 'KP', 'KR', 'KW', 'KY', 'KZ', 'LA', 'LB', 'LC',
-  'LI', 'LK', 'LR', 'LS', 'LT', 'LU', 'LV', 'LY', 'MA', 'MC', 'MD', 'ME', 'MF', 'MG', 'MH', 'MK',
-  'ML', 'MM', 'MN', 'MO', 'MP', 'MQ', 'MR', 'MS', 'MT', 'MU', 'MV', 'MW', 'MX', 'MY', 'MZ', 'NA',
-  'NC', 'NE', 'NF', 'NG', 'NI', 'NL', 'NO', 'NP', 'NR', 'NU', 'NZ', 'OM', 'PA', 'PE', 'PF', 'PG',
-  'PH', 'PK', 'PL', 'PM', 'PN', 'PR', 'PS', 'PT', 'PW', 'PY', 'QA', 'RE', 'RO', 'RS', 'RU', 'RW',
-  'SA', 'SB', 'SC', 'SD', 'SE', 'SG', 'SH', 'SI', 'SJ', 'SK', 'SL', 'SM', 'SN', 'SO', 'SR', 'SS',
-  'ST', 'SV', 'SX', 'SY', 'SZ', 'TC', 'TD', 'TF', 'TG', 'TH', 'TJ', 'TK', 'TL', 'TM', 'TN', 'TO',
-  'TR', 'TT', 'TV', 'TW', 'TZ', 'UA', 'UG', 'UM', 'US', 'UY', 'UZ', 'VA', 'VC', 'VE', 'VG', 'VI',
-  'VN', 'VU', 'WF', 'WS', 'YE', 'YT', 'ZA', 'ZM', 'ZW',
-] as const;
 
-const REPORT_DRAFT_STORAGE_KEY = 'ledgerhound:payment-report-draft:v2';
-const REPORT_STEP_COUNT = 6;
 
-interface PaymentReportDraft {
-  fields: Record<string, string | boolean>;
-  step: number;
-  updatedAt: string;
-}
+
+
+
+
+
 
 function decodeQuickIntake(hash: string): Record<string, string | boolean> | null {
   const prefix = '#intake=';

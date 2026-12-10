@@ -1,3 +1,4 @@
+import { REPORT_LIMITS } from '@/lib/payment-report-fields';
 import { NextRequest } from 'next/server';
 import { S3Client, PutObjectCommand } from '@aws-sdk/client-s3';
 import { createHash } from 'crypto';
@@ -26,7 +27,7 @@ const ALLOWED_TYPES: Record<string, string> = {
   'image/webp': 'webp',
 };
 
-const MAX_SIZE = 10 * 1024 * 1024;
+const MAX_SIZE = REPORT_LIMITS.fileBytes;
 
 export async function POST(req: NextRequest) {
   try {

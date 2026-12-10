@@ -5,6 +5,7 @@ import { NextIntlClientProvider } from 'next-intl';
 import { getMessages, setRequestLocale } from 'next-intl/server';
 import { GoogleAnalytics } from '@next/third-parties/google';
 import { analyticsId } from '@/lib/analytics';
+import AssistantLauncher from '@/components/assistant/AssistantLauncher';
 import { locales, rtlLocales, type Locale } from '@/i18n';
 import '../globals.css';
 
@@ -110,6 +111,7 @@ export default async function LocaleLayout(
       <body className="font-sans antialiased bg-paper text-ink">
         <NextIntlClientProvider messages={messages}>
           {children}
+          <AssistantLauncher />
         </NextIntlClientProvider>
         {gaId && <GoogleAnalytics gaId={gaId} />}
       </body>

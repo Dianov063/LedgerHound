@@ -26,67 +26,8 @@ const getS3 = () =>
 const bucket = () => process.env.AWS_S3_BUCKET!;
 const PREFIX = 'non-crypto-scam-database';
 
-export type PaymentRail =
-  | 'zelle'
-  | 'cashapp'
-  | 'venmo'
-  | 'paypal'
-  | 'apple_cash'
-  | 'chime'
-  | 'wise'
-  | 'revolut'
-  | 'iban'
-  | 'bank_account'
-  | 'phone'
-  | 'email'
-  | 'social_handle'
-  | 'marketplace_profile'
-  | 'other';
-
-export type NonCryptoScamCategory =
-  | 'non_delivery_goods'
-  | 'fake_service'
-  | 'deposit_advance_fee'
-  | 'rental_scam'
-  | 'ticket_scam'
-  | 'marketplace_scam'
-  | 'employment_scam'
-  | 'other';
-
-export type EvidenceType =
-  | 'payment_receipt'
-  | 'chat_screenshot'
-  | 'invoice'
-  | 'delivery_promise'
-  | 'marketplace_listing'
-  | 'other';
-
-export const SALE_CHANNELS = [
-  'facebook_marketplace',
-  'instagram',
-  'tiktok',
-  'craigslist',
-  'offerup',
-  'nextdoor',
-  'telegram',
-  'discord',
-  'direct_website',
-  'text_message',
-  'other',
-] as const;
-
-export type SaleChannel = typeof SALE_CHANNELS[number];
-
-export const REPORT_DESTINATIONS = [
-  'payment_provider',
-  'bank_or_card_issuer',
-  'marketplace',
-  'ftc',
-  'state_attorney_general',
-  'ic3',
-] as const;
-
-export type ReportDestination = typeof REPORT_DESTINATIONS[number];
+import { SALE_CHANNELS, REPORT_DESTINATIONS, type PaymentRail, type NonCryptoScamCategory, type EvidenceType, type SaleChannel, type ReportDestination } from '@/lib/payment-report-fields';
+export { SALE_CHANNELS, REPORT_DESTINATIONS, type PaymentRail, type NonCryptoScamCategory, type EvidenceType, type SaleChannel, type ReportDestination } from '@/lib/payment-report-fields';
 
 export { COMMUNITY_LANGUAGES, type CommunityLanguage };
 

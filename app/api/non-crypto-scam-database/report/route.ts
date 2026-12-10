@@ -1,3 +1,4 @@
+import { VALID_RAILS, VALID_CATEGORIES, VALID_EVIDENCE, REPORT_LIMITS } from '@/lib/payment-report-fields';
 import { NextRequest } from 'next/server';
 import {
   createNonCryptoEmailVerification,
@@ -29,43 +30,11 @@ import {
 export const dynamic = 'force-dynamic';
 export const revalidate = 0;
 
-const VALID_RAILS: PaymentRail[] = [
-  'zelle',
-  'cashapp',
-  'venmo',
-  'paypal',
-  'apple_cash',
-  'chime',
-  'wise',
-  'revolut',
-  'iban',
-  'bank_account',
-  'phone',
-  'email',
-  'social_handle',
-  'marketplace_profile',
-  'other',
-];
 
-const VALID_CATEGORIES: NonCryptoScamCategory[] = [
-  'non_delivery_goods',
-  'fake_service',
-  'deposit_advance_fee',
-  'rental_scam',
-  'ticket_scam',
-  'marketplace_scam',
-  'employment_scam',
-  'other',
-];
 
-const VALID_EVIDENCE: EvidenceType[] = [
-  'payment_receipt',
-  'chat_screenshot',
-  'invoice',
-  'delivery_promise',
-  'marketplace_listing',
-  'other',
-];
+
+
+
 
 export async function POST(req: NextRequest) {
   // Set once this request holds the 24-hour claim "this email about this recipient".
@@ -73,7 +42,7 @@ export async function POST(req: NextRequest) {
   try {
     const ip = getClientIp(req.headers);
     const contentLength = Number(req.headers.get('content-length') || 0);
-    if (contentLength > 100_000) {
+    if (contentLength > REPORT_LIMITS.payloadBytes) {
       return Response.json({ error: 'Report payload is too large.' }, { status: 413 });
     }
     const submissionToken = req.headers.get('x-submission-token') || '';
@@ -118,16 +87,16 @@ export async function POST(req: NextRequest) {
       return Response.json({ error: `Invalid payment rail. Must be one of: ${VALID_RAILS.join(', ')}` }, { status: 400 });
     }
     const cleanPaymentIdentifier = typeof paymentIdentifier === 'string'
-      ? paymentIdentifier.trim().slice(0, 320)
+      ? paymentIdentifier.trim().slice(0, REPORT_LIMITS.identifierMax)
       : '';
     const cleanReporterEmail = typeof reporterEmail === 'string'
-      ? reporterEmail.trim().toLowerCase().slice(0, 320)
+      ? reporterEmail.trim().toLowerCase().slice(0, REPORT_LIMITS.identifierMax)
       : '';
     const cleanDescription = typeof description === 'string'
-      ? description.trim().slice(0, 5000)
+      ? description.trim().slice(0, REPORT_LIMITS.descriptionMax)
       : '';
 
-    if (cleanPaymentIdentifier.length < 3) {
+    if (cleanPaymentIdentifier.length < REPORT_LIMITS.identifierMin) {
       return Response.json({ error: 'Payment identifier is required.' }, { status: 400 });
     }
     if (!/^\S+@\S+\.\S+$/.test(cleanReporterEmail)) {
@@ -136,22 +105,22 @@ export async function POST(req: NextRequest) {
     if (!category || !VALID_CATEGORIES.includes(category)) {
       return Response.json({ error: `Invalid category. Must be one of: ${VALID_CATEGORIES.join(', ')}` }, { status: 400 });
     }
-    if (rail === 'other' && (!paymentMethodDetails || typeof paymentMethodDetails !== 'string' || paymentMethodDetails.trim().length < 3)) {
+    if (rail === 'other' && (!paymentMethodDetails || typeof paymentMethodDetails !== 'string' || paymentMethodDetails.trim().length < REPORT_LIMITS.detailsMin)) {
       return Response.json({ error: 'Payment method details are required when payment method is Other.' }, { status: 400 });
     }
-    if (category === 'other' && (!categoryDetails || typeof categoryDetails !== 'string' || categoryDetails.trim().length < 3)) {
+    if (category === 'other' && (!categoryDetails || typeof categoryDetails !== 'string' || categoryDetails.trim().length < REPORT_LIMITS.detailsMin)) {
       return Response.json({ error: 'Category details are required when category is Other.' }, { status: 400 });
     }
     if (!saleChannel || !SALE_CHANNELS.includes(saleChannel as SaleChannel)) {
       return Response.json({ error: `Invalid sale channel. Must be one of: ${SALE_CHANNELS.join(', ')}` }, { status: 400 });
     }
-    if (saleChannel === 'other' && (!saleChannelDetails || typeof saleChannelDetails !== 'string' || saleChannelDetails.trim().length < 3)) {
+    if (saleChannel === 'other' && (!saleChannelDetails || typeof saleChannelDetails !== 'string' || saleChannelDetails.trim().length < REPORT_LIMITS.detailsMin)) {
       return Response.json({ error: 'Sale channel details are required when sale channel is Other.' }, { status: 400 });
     }
     if (communityLanguage && !COMMUNITY_LANGUAGES.includes(communityLanguage as CommunityLanguage)) {
       return Response.json({ error: 'Invalid community language.' }, { status: 400 });
     }
-    if (!itemOrService || typeof itemOrService !== 'string' || itemOrService.trim().length < 3) {
+    if (!itemOrService || typeof itemOrService !== 'string' || itemOrService.trim().length < REPORT_LIMITS.detailsMin) {
       return Response.json({ error: 'Item or service is required.' }, { status: 400 });
     }
     if (listingUrl) {
@@ -162,7 +131,7 @@ export async function POST(req: NextRequest) {
         return Response.json({ error: 'Listing URL must be a valid http or https URL.' }, { status: 400 });
       }
     }
-    if (cleanDescription.length < 80) {
+    if (cleanDescription.length < REPORT_LIMITS.descriptionMin) {
       return Response.json({ error: 'Description is required (minimum 80 characters).' }, { status: 400 });
     }
 
@@ -173,7 +142,7 @@ export async function POST(req: NextRequest) {
       ? evidenceFiles
         .filter((key: unknown): key is string => typeof key === 'string')
         .filter((key) => key.startsWith('non-crypto-scam-database/evidence/'))
-        .slice(0, 5)
+        .slice(0, REPORT_LIMITS.files)
       : [];
     const cleanReportedTo = Array.isArray(reportedTo)
       ? reportedTo.filter((destination: ReportDestination) => REPORT_DESTINATIONS.includes(destination))
