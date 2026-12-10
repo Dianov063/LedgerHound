@@ -52,6 +52,10 @@ describe('assistant UI',()=>{
     const {container}=render(wrapper(<Conversation controller={c}/>));const input=container.querySelector('#assistant-answer') as HTMLInputElement;
     // Mirrors native date-picker/autofill delivery where the DOM value is available before React handles change.
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value')!.set!.call(input,value);
-    fireEvent.submit(container.querySelector('form')!);expect(c.getSnapshot().state.fields[key]).toBe(value);expect(c.getSnapshot().state.phase).toBe('review');
+    fireEvent.click(screen.getByRole('button',{name:'Continue'}));expect(c.getSnapshot().state.fields[key]).toBe(value);expect(c.getSnapshot().state.phase).toBe('review');
+  });
+  it('does not create a form for global GA enhanced measurement; Enter works without submitting a textarea',()=>{
+    const c=controller(),{container}=render(wrapper(<Conversation controller={c}/>));fireEvent.click(screen.getByRole('button',{name:'Check a crypto address'}));
+    expect(container.querySelector('form')).toBeNull();const input=screen.getByRole('textbox');fireEvent.change(input,{target:{value:'0x'+'1'.repeat(40)}});fireEvent.keyDown(input,{key:'Enter'});expect(c.getSnapshot().state.phase).toBe('review');
   });
 });

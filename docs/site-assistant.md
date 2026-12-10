@@ -2,6 +2,9 @@
 
 Public launcher and `/assistant` in en/ru/es/fr/ar/zh. No LLM, assistant analytics,
 new API routes, storage prefixes, credentials, moderation rules or rate-limit changes.
+Question steps deliberately use an accessible group rather than an HTML form, so
+the existing site's GA enhanced form measurement does not instrument assistant answers.
+No custom assistant events/counters are emitted. Existing page analytics remains configured as before.
 The pure script (`lib/assistant/script.ts`) is independent of React, browser storage and HTTP.
 The browser controller is shared by the panel and page; it never shares state on the server.
 

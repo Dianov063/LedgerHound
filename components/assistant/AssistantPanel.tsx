@@ -49,6 +49,7 @@ export function Conversation({ controller }: { controller: AssistantController }
     window.location.assign(`${base}/payment-safety?mode=report`);
   }
   function choose(mode: Mode) { controller.dispatch({ type: 'start', mode }); }
+  function submitAnswer() { controller.dispatch({type:'answer', value:input.current?.value ?? value}); }
   const phaseTitle = state.phase === 'menu' ? 'welcome' : state.phase === 'review' ? 'review' : state.phase === 'preparing' ? 'preparing' : state.phase === 'submitting' ? 'submitting' : state.phase === 'checking' ? 'checking' : state.phase === 'unknown' ? 'unknownTitle' : state.phase === 'result' ? 'resultTitle' : 'questionTitle';
   function answerLabel(name: string, answer: string) {
     if (name === 'rail' || name === 'searchRail') return answer === 'all' ? t('allMethods') : PAYMENT_RAIL_OPTIONS.find(x => x.value === answer)?.label || answer;
@@ -67,9 +68,11 @@ export function Conversation({ controller }: { controller: AssistantController }
       <button className={secondary} onClick={() => choose('report')}>{t('report')}</button>
       <Link href={`${base}/scam-database/report`} className={secondary}>{t('cryptoReport')}</Link>
     </div> : null}
-    {state.phase === 'answer' ? <form onSubmit={e => { e.preventDefault(); const value = new FormData(e.currentTarget).get('answer'); controller.dispatch({type:'answer', value:typeof value === 'string' ? value : ''}); }} className="space-y-3">
+    {state.phase === 'answer' ? <div role="group" aria-labelledby="assistant-question" className="space-y-3" onKeyDown={e => {
+      if (e.key === 'Enter' && e.target instanceof HTMLInputElement && !e.nativeEvent.isComposing) { e.preventDefault(); submitAnswer(); }
+    }}>
       <p className="text-xs text-slate-600">{state.step + 1} / {questions(state).length}</p>
-      <label htmlFor="assistant-answer" className="block font-semibold">{t(`questions.${key}`)}</label>
+      <label id="assistant-question" htmlFor="assistant-answer" className="block font-semibold">{t(`questions.${key}`)}</label>
       {key === 'country' || key === 'searchCountry' ? <select key={answerKey} ref={el => { input.current = el; }} id="assistant-answer" name="answer" className={inputClass} value={value} onChange={e => setValue(e.target.value)}>
         {key === 'searchCountry' ? <option value="all">{t('allCountries')}</option> : <option value="">{t('select')}</option>}
         {ISO_COUNTRY_CODES.map(code => <option key={code} value={code}>{answerLabel(key, code)}</option>)}<option value="OTHER">{t('otherCountry')}</option>
@@ -78,8 +81,8 @@ export function Conversation({ controller }: { controller: AssistantController }
         {options.map(o => <option key={o.value} value={o.value}>{translatePaymentSafety(locale, o.label)}</option>)}
       </select> : key === 'description' ? <textarea key={answerKey} ref={el => { input.current = el; }} id="assistant-answer" name="answer" className={`${inputClass} min-h-40`} value={value} maxLength={5000} onChange={e => setValue(e.target.value)} /> : <input key={answerKey} ref={el => { input.current = el; }} id="assistant-answer" name="answer" className={inputClass} type={key === 'reporterEmail' ? 'email' : key === 'incidentDate' ? 'date' : 'text'} inputMode={key === 'amount' ? 'decimal' : undefined} maxLength={key === 'paymentIdentifier' || key === 'reporterEmail' ? 320 : key === 'address' ? 100 : 120} value={value} onChange={e => setValue(key === 'currency' ? e.target.value.toUpperCase() : e.target.value)} autoComplete="off" />}
       {key === 'description' ? <p className="text-sm text-slate-600">{value.trim().length} / 5000 · {t('descriptionHint')}</p> : null}
-      <div className="flex flex-wrap gap-2"><button className={primary} type="submit">{t('next')}</button>{state.step > 0 ? <button type="button" className={secondary} onClick={() => controller.dispatch({type:'back'})}>{t('back')}</button> : null}</div>
-    </form> : null}
+      <div className="flex flex-wrap gap-2"><button className={primary} type="button" onClick={submitAnswer}>{t('next')}</button>{state.step > 0 ? <button type="button" className={secondary} onClick={() => controller.dispatch({type:'back'})}>{t('back')}</button> : null}</div>
+    </div> : null}
     {state.phase === 'review' ? <div className="space-y-4">
       <dl className="space-y-3">{questions(state).map(q => <div key={q} className="rounded-xl bg-slate-50 p-3"><dt className="text-xs font-semibold text-slate-600">{t(`questions.${q}`)}</dt><dd className="mt-1 whitespace-pre-wrap break-words text-sm">{answerLabel(q, state.fields[q])}</dd><button className="mt-1 text-sm font-semibold text-teal-800 underline" onClick={() => controller.dispatch({type:'edit',key:q})}>{t('edit')}</button></div>)}</dl>
       {state.mode === 'report' ? <>
