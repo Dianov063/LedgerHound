@@ -40,3 +40,10 @@ configured, so a release must still verify its needed EVAL/GET/DEL permissions
 using an isolated approved probe, prepare the exact image and preserve rollback.
 
 Evidence: `review/70-report-retry-20261128/CODEX-TAKEOVER-20261209.md` outside Git.
+
+Release preparation stopped the first image because the floating node:22-alpine
+tag moved from production22.23.5 to22.24.0. Both build/runtime stages now pin
+the official22.23.5-alpine3.24 multi-architecture digest1314fb30…88481a.
+Preparation/activation retain their exact environment comparison; no exception
+for an unreviewed Node upgrade is added. The same Node version is retained,
+and the actual built image must pass the full private QA again.

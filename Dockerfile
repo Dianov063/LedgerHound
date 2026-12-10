@@ -3,7 +3,8 @@
 # non-root runtime. No secrets enter the image: the build needs none (sitemap
 # and S3-backed pages render at request time) and runtime config comes from
 # the compose env_file.
-FROM node:22-alpine AS build
+# Match the current production Node/Alpine line; never upgrade runtime via a moving tag.
+FROM node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS build
 WORKDIR /app
 ENV NEXT_TELEMETRY_DISABLED=1
 COPY package.json package-lock.json ./
@@ -16,7 +17,7 @@ ENV LEDGERHOUND_SELF_HOST=1 \
 # next/font downloads Inter and Manrope here and serves them from /_next/static.
 RUN npm run build
 
-FROM node:22-alpine AS runtime
+FROM node:22.23.5-alpine3.24@sha256:1314fb30ec37592d5845e5a160d522c0e680972aa534549940b8d73bde88481a AS runtime
 ARG LEDGERHOUND_GIT_SHA=unknown
 ENV NODE_ENV=production \
     PORT=3000 \
