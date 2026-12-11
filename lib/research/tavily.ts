@@ -54,14 +54,15 @@ async function tavilySearch(opts: TavilySearchOpts): Promise<TavilyResult[]> {
       Authorization: `Bearer ${key}`,
     },
     body: JSON.stringify(payload),
+    signal: AbortSignal.timeout(15000),
   });
 
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Tavily ${res.status}: ${body.slice(0, 200)}`);
+    throw new Error(`Research provider returned ${res.status}`);
   }
   const data = await res.json();
-  return (data.results || []) as TavilyResult[];
+  if (!Array.isArray(data.results)) throw new Error('Research response incomplete');
+  return data.results.filter((r: TavilyResult) => typeof r?.title === 'string' && typeof r.url === 'string' && /^https?:\/\//.test(r.url) && typeof r.content === 'string').map((r: TavilyResult & {published_date?: string}) => ({...r, content:r.content.slice(0,12000),publishedDate:r.published_date || r.publishedDate}));
 }
 
 /**
@@ -79,10 +80,7 @@ async function tryWithFallback(query: string, maxResults: number): Promise<Tavil
     try {
       const r = await tavilySearch(opts);
       if (r.length > 0) return r;
-    } catch (err) {
-      console.error(`[research] Attempt failed for "${query}" (topic=${opts.topic}, days=${opts.days}):`, (err as Error).message);
-      // Continue to next fallback
-    }
+    } catch { throw new Error('Research unavailable'); }
   }
   return [];
 }
@@ -97,15 +95,9 @@ export async function researchTopics(
 ): Promise<TavilyResult[]> {
   const perLang = options.perLanguage || 5;
 
-  // Build query variants — primary EN first, then localized
+  // Respect the operator's topic/language. Never turn a payment-fraud query into
+  // cryptocurrency news or multiply it into paid searches in other languages.
   const queries: string[] = [seedQuery];
-  if (!/crypto|blockchain|wallet/i.test(seedQuery)) {
-    queries.push(`${seedQuery} cryptocurrency`);
-  }
-  if (/scam|fraud|recover|crypto|blockchain|exchange/i.test(seedQuery)) {
-    queries.push(`${seedQuery} мошенничество криптовалюта`);
-    queries.push(`${seedQuery} estafa cripto`);
-  }
 
   const results: TavilyResult[] = [];
   const seen = new Set<string>();

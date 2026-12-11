@@ -68,9 +68,9 @@ export default function BlogPage(props: { params: Promise<{ locale: string }> })
                   <span className="text-xs text-slate-400">{formatBlogDate(post.date, locale)}</span>
                 </div>
                 <h3 className="font-display font-bold text-lg text-slate-900 mb-2 leading-snug group-hover:text-brand-600 transition-colors">
-                  {post.title}
+                  {post.locales?.[locale]?.title || post.title}
                 </h3>
-                <p className="text-sm text-slate-500 leading-relaxed mb-4 line-clamp-3">{post.excerpt}</p>
+                <p className="text-sm text-slate-500 leading-relaxed mb-4 line-clamp-3">{post.locales?.[locale]?.excerpt || post.excerpt}</p>
                 <div className="flex items-center justify-between text-xs text-slate-400">
                   <span className="flex items-center gap-1"><Clock size={11} /> {t('min_read', { count: post.readMinutes })}</span>
                   <span className="text-brand-600 font-semibold">{t('read_more')} →</span>

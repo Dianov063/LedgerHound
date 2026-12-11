@@ -33,6 +33,8 @@ const STATIC_PATHS = [
   // Database
   '/scam-database',
   '/scam-database/report',
+  '/payment-safety',
+  '/assistant',
   // Premium
   '/report',
   '/emergency',

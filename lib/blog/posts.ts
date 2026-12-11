@@ -19,6 +19,9 @@
  */
 
 export interface BlogPostMeta {
+  locales?: Partial<Record<string, { title: string; excerpt: string }>>;
+  publicationId?: string;
+  contentHash?: string;
   slug: string;
   category: 'Guide' | 'Case Study' | 'Legal' | 'Education';
   title: string;
@@ -99,8 +102,8 @@ export const BLOG_POSTS: BlogPostMeta[] = [
  * Currently we don't have per-locale post lists (all posts exist in all locales),
  * so the locale param is for future use.
  */
-export function getAllBlogPosts(_locale?: string): BlogPostMeta[] {
-  return BLOG_POSTS;
+export function getAllBlogPosts(locale = 'en'): BlogPostMeta[] {
+  return BLOG_POSTS.map(post => ({...post,...post.locales?.[locale]}));
 }
 
 /**

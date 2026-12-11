@@ -1,53 +1,103 @@
-/**
- * Updater for lib/blog/posts.ts — the single source of truth for blog posts.
- * Inserts a new entry at the TOP of the BLOG_POSTS array.
- *
- * After this update:
- *   - Blog index (app/[locale]/blog/page.tsx) picks it up automatically (it imports BLOG_POSTS)
- *   - Sitemap (app/sitemap.ts) picks it up automatically
- *   - Related-posts helper (lib/blog/get-related-posts.ts) picks it up automatically
- */
+import type { BlogArticleTranslations } from "./schema";
+import { sourceJson } from "./renderer";
+import { BLOG_LOCALES } from "@/lib/blog/article-validation";
 
-import type { BlogArticle } from './schema';
-
-function escapeStr(s: string): string {
-  return s.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
+/** Locate top-level index entries without evaluating repository TypeScript. */
+export function blogIndexEntries(
+  source: string,
+): { start: number; end: number; slug: string; text: string }[] {
+  const opening =
+    /export\s+const\s+BLOG_POSTS\s*:\s*BlogPostMeta\[\]\s*=\s*\[/.exec(source);
+  if (!opening) throw new Error("Blog index format not recognized");
+  const out = [];
+  let start = -1,
+    depth = 0,
+    quote = "",
+    escape = false,
+    lineComment = false,
+    comment = false;
+  for (let i = opening.index + opening[0].length; i < source.length; i++) {
+    const c = source[i],
+      next = source[i + 1];
+    if (lineComment) {
+      if (c === "\n") lineComment = false;
+      continue;
+    }
+    if (comment) {
+      if (c === "*" && next === "/") {
+        comment = false;
+        i++;
+      }
+      continue;
+    }
+    if (quote) {
+      if (escape) escape = false;
+      else if (c === "\\") escape = true;
+      else if (c === quote) quote = "";
+      continue;
+    }
+    if (c === "/" && next === "/") {
+      lineComment = true;
+      i++;
+      continue;
+    }
+    if (c === "/" && next === "*") {
+      comment = true;
+      i++;
+      continue;
+    }
+    if (c === '"' || c === "'" || c === "`") {
+      quote = c;
+      continue;
+    }
+    if (c === "{") {
+      if (depth++ === 0) start = i;
+    } else if (c === "}") {
+      if (--depth < 0) throw new Error("Malformed blog index");
+      if (depth === 0) {
+        const text = source.slice(start, i + 1);
+        const m = /["']?slug["']?\s*:\s*['"]([a-z0-9-]+)['"]/.exec(text);
+        if (!m) throw new Error("Index entry has no valid slug");
+        out.push({ start, end: i + 1, slug: m[1], text });
+      }
+    } else if (c === "]" && depth === 0) return out;
+  }
+  throw new Error("Incomplete blog index");
 }
-
-/**
- * Insert a new blog post entry at the top of BLOG_POSTS in lib/blog/posts.ts.
- * Pattern matched: `export const BLOG_POSTS: BlogPostMeta[] = [\n`
- */
-export function updateBlogIndex(source: string, article: BlogArticle): string {
-  const newEntry = `  {
-    slug: '${escapeStr(article.slug)}',
-    category: '${escapeStr(article.category)}',
-    title: '${escapeStr(article.title)}',
-    excerpt: '${escapeStr(article.excerpt)}',
-    date: '${escapeStr(article.date)}',
-    readMinutes: ${Number(article.readMinutes) || 8},
+export function updateBlogIndex(
+  source: string,
+  translations: BlogArticleTranslations,
+  publicationId: string,
+  contentHash: string,
+): string {
+  const a = translations.en;
+  const entry = {
+    slug: a.slug,
+    category: a.category,
+    title: a.title,
+    excerpt: a.excerpt,
+    date: a.date,
+    readMinutes: a.readMinutes,
     featured: true,
-  },`;
-
-  // Find the BLOG_POSTS array opening
-  const re = /(export\s+const\s+BLOG_POSTS\s*:\s*BlogPostMeta\[\]\s*=\s*\[\s*\n)/;
-  if (!re.test(source)) {
-    throw new Error('Could not find BLOG_POSTS array in lib/blog/posts.ts');
-  }
-
-  // Check for duplicate slug
-  const slugRe = new RegExp(`slug:\\s*['"]${article.slug}['"]`);
-  if (slugRe.test(source)) {
-    return source; // already exists, no-op
-  }
-
-  return source.replace(re, `$1${newEntry}\n`);
+    publicationId,
+    contentHash,
+    locales: Object.fromEntries(
+      BLOG_LOCALES.map((loc) => [
+        loc,
+        { title: translations[loc].title, excerpt: translations[loc].excerpt },
+      ]),
+    ),
+  };
+  const rendered = sourceJson(entry);
+  const entries = blogIndexEntries(source),
+    existing = entries.find((e) => e.slug === a.slug);
+  if (existing)
+    return (
+      source.slice(0, existing.start) + rendered + source.slice(existing.end)
+    );
+  const re = /(export\s+const\s+BLOG_POSTS\s*:\s*BlogPostMeta\[\]\s*=\s*\[)/;
+  return source.replace(re, (match) => match + "\n  " + rendered + ",");
 }
-
-/**
- * @deprecated — sitemap now reads from BLOG_POSTS automatically.
- * Kept as a no-op for backward compatibility with publish API.
- */
-export function updateSitemap(source: string, _article: BlogArticle): string {
+export function updateSitemap(source: string): string {
   return source;
 }

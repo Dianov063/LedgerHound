@@ -8,49 +8,51 @@
  *   GITHUB_BRANCH (optional, default 'main')
  */
 
-const API = 'https://api.github.com';
+const API = "https://api.github.com";
 
 interface FileChange {
-  path: string;          // repo-relative path
-  content: string;       // utf-8 file content (will be base64'd by us)
-  mode?: '100644';       // default file mode
+  path: string; // repo-relative path
+  content: string; // utf-8 file content (will be base64'd by us)
+  mode?: "100644"; // default file mode
 }
 
-interface GitHubError {
-  message: string;
-  status?: number;
+export class GitHubError extends Error {
+  constructor(public status: number) {
+    super(`GitHub request failed (${status})`);
+  }
 }
 
 function repo(): string {
   const r = process.env.GITHUB_REPO;
-  if (!r) throw new Error('GITHUB_REPO env var not set (expected "owner/name")');
+  if (!r)
+    throw new Error('GITHUB_REPO env var not set (expected "owner/name")');
   return r;
 }
 
 function token(): string {
   const t = process.env.GITHUB_TOKEN;
-  if (!t) throw new Error('GITHUB_TOKEN env var not set');
+  if (!t) throw new Error("GITHUB_TOKEN env var not set");
   return t;
 }
 
 function branch(): string {
-  return process.env.GITHUB_BRANCH || 'main';
+  return process.env.GITHUB_BRANCH || "main";
 }
 
 async function gh<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(`${API}${path}`, {
     ...init,
+    signal: init?.signal || AbortSignal.timeout(20000),
     headers: {
-      Accept: 'application/vnd.github+json',
-      'X-GitHub-Api-Version': '2022-11-28',
+      Accept: "application/vnd.github+json",
+      "X-GitHub-Api-Version": "2022-11-28",
       Authorization: `Bearer ${token()}`,
-      'Content-Type': 'application/json',
+      "Content-Type": "application/json",
       ...(init?.headers || {}),
     },
   });
   if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`GitHub API ${path} failed: ${res.status} ${body}`);
+    throw new GitHubError(res.status);
   }
   return res.json() as Promise<T>;
 }
@@ -59,17 +61,20 @@ async function gh<T>(path: string, init?: RequestInit): Promise<T> {
  * Fetch the raw content of a file from the repo's default branch.
  * Returns null if the file does not exist.
  */
-export async function getFileContent(path: string): Promise<string | null> {
+export async function getFileContent(
+  path: string,
+  ref = branch(),
+): Promise<string | null> {
   try {
     const r = await gh<{ content: string; encoding: string }>(
-      `/repos/${repo()}/contents/${encodeURIComponent(path)}?ref=${branch()}`,
+      `/repos/${repo()}/contents/${encodeURIComponent(path)}?ref=${encodeURIComponent(ref)}`,
     );
-    if (r.encoding === 'base64') {
-      return Buffer.from(r.content, 'base64').toString('utf-8');
+    if (r.encoding === "base64") {
+      return Buffer.from(r.content, "base64").toString("utf-8");
     }
     return r.content;
   } catch (err: any) {
-    if (err.message?.includes('404')) return null;
+    if (err instanceof GitHubError && err.status === 404) return null;
     throw err;
   }
 }
@@ -81,20 +86,21 @@ export async function getFileContent(path: string): Promise<string | null> {
 export async function commitFiles({
   files,
   message,
-  authorName = 'LedgerHound Blog Agent',
-  authorEmail = 'blog-agent@ledgerhound.vip',
+  baseSha,
+  authorName = "LedgerHound Blog Agent",
+  authorEmail = "blog-agent@ledgerhound.vip",
 }: {
   files: FileChange[];
   message: string;
+  baseSha: string;
   authorName?: string;
   authorEmail?: string;
 }): Promise<{ sha: string; url: string }> {
   const r = repo();
   const br = branch();
 
-  // 1. Get current branch ref
-  const ref = await gh<{ object: { sha: string } }>(`/repos/${r}/git/refs/heads/${br}`);
-  const baseSha = ref.object.sha;
+  // Use exactly the revision whose files were read. A later main must not be overwritten.
+  if (!/^[a-f0-9]{40}$/.test(baseSha)) throw new Error("Invalid base SHA");
 
   // 2. Get base commit (to find base tree)
   const baseCommit = await gh<{ tree: { sha: string } }>(
@@ -106,46 +112,70 @@ export async function commitFiles({
   const blobs = await Promise.all(
     files.map(async (f) => {
       const blob = await gh<{ sha: string }>(`/repos/${r}/git/blobs`, {
-        method: 'POST',
+        method: "POST",
         body: JSON.stringify({
-          content: Buffer.from(f.content, 'utf-8').toString('base64'),
-          encoding: 'base64',
+          content: Buffer.from(f.content, "utf-8").toString("base64"),
+          encoding: "base64",
         }),
       });
-      return { path: f.path, sha: blob.sha, mode: f.mode || '100644' };
+      return { path: f.path, sha: blob.sha, mode: f.mode || "100644" };
     }),
   );
 
   // 4. Create new tree
   const tree = await gh<{ sha: string }>(`/repos/${r}/git/trees`, {
-    method: 'POST',
+    method: "POST",
     body: JSON.stringify({
       base_tree: baseTreeSha,
       tree: blobs.map((b) => ({
         path: b.path,
         mode: b.mode,
-        type: 'blob',
+        type: "blob",
         sha: b.sha,
       })),
     }),
   });
 
   // 5. Create commit
-  const commit = await gh<{ sha: string; html_url: string }>(`/repos/${r}/git/commits`, {
-    method: 'POST',
-    body: JSON.stringify({
-      message,
-      tree: tree.sha,
-      parents: [baseSha],
-      author: { name: authorName, email: authorEmail },
-    }),
-  });
+  const commit = await gh<{ sha: string; html_url: string }>(
+    `/repos/${r}/git/commits`,
+    {
+      method: "POST",
+      body: JSON.stringify({
+        message,
+        tree: tree.sha,
+        parents: [baseSha],
+        author: { name: authorName, email: authorEmail },
+      }),
+    },
+  );
 
   // 6. Update branch ref to point at new commit
   await gh(`/repos/${r}/git/refs/heads/${br}`, {
-    method: 'PATCH',
-    body: JSON.stringify({ sha: commit.sha }),
+    method: "PATCH",
+    body: JSON.stringify({ sha: commit.sha, force: false }),
   });
 
   return { sha: commit.sha, url: commit.html_url };
+}
+
+export async function getBranchHead(): Promise<string> {
+  const ref = await gh<{ object: { sha: string } }>(
+    `/repos/${repo()}/git/refs/heads/${branch()}`,
+  );
+  if (!/^[a-f0-9]{40}$/.test(ref.object.sha))
+    throw new Error("Invalid GitHub revision");
+  return ref.object.sha;
+}
+export async function includesCommit(
+  ancestor: string,
+  head: string,
+): Promise<boolean> {
+  if (!/^[a-f0-9]{40}$/.test(ancestor) || !/^[a-f0-9]{40}$/.test(head))
+    throw new Error("Invalid SHA");
+  if (ancestor === head) return true;
+  const comparison = await gh<{ status: string }>(
+    `/repos/${repo()}/compare/${ancestor}...${head}`,
+  );
+  return comparison.status === "ahead" || comparison.status === "identical";
 }

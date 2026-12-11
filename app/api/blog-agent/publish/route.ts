@@ -1,164 +1,282 @@
-/**
- * POST /api/blog-agent/publish
- *
- * Body: { translations: BlogArticleTranslations }
- * Auth: x-admin-key header (matches ADMIN_PASSWORD env var)
- *
- * Generates all required TSX files and commits them atomically via GitHub API.
- * Vercel auto-deploys from the new commit.
- */
+import { createHash } from "crypto";
+import { requireAdmin } from "@/lib/admin-auth";
+import {
+  assertTranslations,
+  BLOG_LOCALES,
+} from "@/lib/blog/article-validation";
+import {
+  renderContentFile,
+  contentComponentName,
+} from "@/lib/blog-render/renderer";
+import { renderPageFile, renderLayoutFile } from "@/lib/blog-render/templates";
+import { blogIndexEntries, updateBlogIndex } from "@/lib/blog-render/updaters";
+import {
+  getBranchHead,
+  getFileContent,
+  commitFiles,
+  includesCommit,
+  GitHubError,
+} from "@/lib/github/commit";
+import { validateAndCleanArticle } from "@/lib/blog/validate-article";
+import { readBlogJson } from "@/lib/blog/request";
+import { getPublicOrigin } from "@/lib/public-origin";
+import logger from "@/lib/logger";
 
-import logger from '@/lib/logger';
-import { renderContentFile, contentComponentName } from '@/lib/blog-render/renderer';
-import { renderPageFile, renderLayoutFile } from '@/lib/blog-render/templates';
-import { updateBlogIndex } from '@/lib/blog-render/updaters';
-import { commitFiles, getFileContent } from '@/lib/github/commit';
-import { requireAdmin } from '@/lib/admin-auth';
-import type { BlogArticle, BlogArticleTranslations, BlogLocale } from '@/lib/blog-render/schema';
-
-export const maxDuration = 60;
-
-const LOCALES: BlogLocale[] = ['en', 'ru', 'es', 'zh', 'fr', 'ar'];
-
-function validateArticle(a: BlogArticle, locale: string): string | null {
-  if (!a) return `${locale}: missing article`;
-  if (!a.slug || !/^[a-z0-9-]+$/.test(a.slug)) return `${locale}: invalid slug`;
-  if (!a.title) return `${locale}: missing title`;
-  if (!a.excerpt) return `${locale}: missing excerpt`;
-  if (!a.metaTitle) return `${locale}: missing metaTitle`;
-  if (!a.metaDescription) return `${locale}: missing metaDescription`;
-  if (!Array.isArray(a.intro) || a.intro.length === 0) return `${locale}: empty intro`;
-  if (!Array.isArray(a.sections) || a.sections.length === 0) return `${locale}: empty sections`;
-  if (!a.sources) return `${locale}: missing sources`;
-  if (!a.category) return `${locale}: missing category`;
-  if (!a.date) return `${locale}: missing date`;
-  if (typeof a.readMinutes !== 'number' || a.readMinutes <= 0) return `${locale}: missing or invalid readMinutes`;
-  return null;
+export const maxDuration = 120;
+const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+const validSlug = (s: unknown): s is string =>
+  typeof s === "string" &&
+  /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/.test(s) &&
+  s.length <= 100;
+const validId = (s: unknown): s is string =>
+  typeof s === "string" && /^[a-f0-9-]{36}$/.test(s);
+const revision = (entry?: { text: string }) =>
+  entry ? hash(entry.text) : null;
+const entryField = (entry: { text: string } | undefined, key: string) =>
+  entry?.text.match(new RegExp('"' + key + '"\\s*:\\s*"([a-f0-9-]+)"'))?.[1];
+function origin(request: Request) {
+  const u = new URL(request.url);
+  return getPublicOrigin({
+    nextUrl: { origin: u.origin, hostname: u.hostname },
+  });
 }
-
-function pascalCaseFromSlug(slug: string): string {
-  return slug
-    .split('-')
-    .map((p) => p.charAt(0).toUpperCase() + p.slice(1))
-    .join('') + 'Article';
+function configured() {
+  return (
+    !!process.env.GITHUB_TOKEN &&
+    process.env.GITHUB_REPO === "Dianov063/LedgerHound" &&
+    (process.env.GITHUB_BRANCH || "main") === "main"
+  );
+}
+function receipt(sha: string, slug: string, operationId: string, url?: string) {
+  return {
+    sha,
+    slug,
+    operationId,
+    url: url || `https://github.com/Dianov063/LedgerHound/commit/${sha}`,
+    status: "queued" as const,
+  };
 }
 
 export async function POST(request: Request) {
   const denied = await requireAdmin(request);
   if (denied) return denied;
-
-  // Required env
-  if (!process.env.GITHUB_TOKEN) {
-    return Response.json({ error: 'GITHUB_TOKEN not configured' }, { status: 500 });
-  }
-  if (!process.env.GITHUB_REPO) {
-    return Response.json({ error: 'GITHUB_REPO not configured (expected "owner/name")' }, { status: 500 });
-  }
-
-  let body: { translations?: BlogArticleTranslations };
+  if (!configured())
+    return Response.json(
+      {
+        error: "LedgerHound GitHub publishing is not configured for main",
+        notSaved: true,
+      },
+      { status: 503 },
+    );
+  let body: Record<string, unknown>;
   try {
-    body = await request.json();
-  } catch {
-    return Response.json({ error: 'Invalid JSON body' }, { status: 400 });
+    body = (await readBlogJson(request)) as Record<string, unknown>;
+    assertTranslations(body.translations);
+  } catch (err) {
+    return Response.json(
+      {
+        error: err instanceof Error ? err.message : "Invalid payload",
+        notSaved: true,
+      },
+      { status: 400 },
+    );
   }
-
+  if (
+    !validId(body.operationId) ||
+    !["create", "update"].includes(body.mode as string) ||
+    body.reviewed !== true
+  )
+    return Response.json(
+      {
+        error: "Operation ID, mode and reviewed approval required",
+        notSaved: true,
+      },
+      { status: 400 },
+    );
   const translations = body.translations;
-  if (!translations) {
-    return Response.json({ error: 'Missing translations' }, { status: 400 });
+  // Revalidate links at the publication boundary; show corrections for explicit review.
+  for (const loc of BLOG_LOCALES) {
+    const checked = validateAndCleanArticle(translations[loc]);
+    if (checked.stripped.length)
+      return Response.json(
+        {
+          error: `${loc}: correct invalid internal links before publishing`,
+          warnings: checked.warnings,
+          notSaved: true,
+        },
+        { status: 400 },
+      );
   }
-
-  // Validate all locales present + structure
-  for (const loc of LOCALES) {
-    if (!translations[loc]) {
-      return Response.json({ error: `Missing translation for locale: ${loc}` }, { status: 400 });
-    }
-    const err = validateArticle(translations[loc], loc);
-    if (err) return Response.json({ error: `Validation: ${err}` }, { status: 400 });
-  }
-
-  // All locales must share the same slug
-  const slug = translations.en.slug;
-  for (const loc of LOCALES) {
-    if (translations[loc].slug !== slug) {
-      return Response.json({ error: `Slug mismatch in ${loc}: expected ${slug}, got ${translations[loc].slug}` }, { status: 400 });
-    }
-  }
-
-  logger.info({ slug }, '[blog-publish] Starting publish');
-
+  const slug = translations.en.slug,
+    operationId = body.operationId;
+  const contentHash = hash(JSON.stringify(translations));
   try {
-    // ── Final guardrail: validate every translation before committing.
-    // Even if the agent already cleaned them, re-running validation here
-    // means publish CANNOT ship a dead internal link.
-    const { validateAndCleanArticle } = await import('@/lib/blog/validate-article');
-    const { logValidationEvent } = await import('@/lib/blog/validation-log');
-    const totalWarnings: string[] = [];
-    for (const loc of LOCALES) {
-      const { cleaned, stripped } = validateAndCleanArticle(translations[loc]);
-      translations[loc] = cleaned as any;
-      if (stripped.length > 0) {
-        totalWarnings.push(`[${loc}] ${stripped.length} link(s) stripped`);
-        // Persist for trend analysis (non-blocking)
-        void logValidationEvent({
-          ts: new Date().toISOString(),
-          mode: 'publish',
-          slug,
-          locale: loc,
-          stripped,
-          articleTitle: translations[loc].title,
-        });
-      }
+    const baseSha = await getBranchHead();
+    const index = await getFileContent("lib/blog/posts.ts", baseSha);
+    if (!index) throw new Error("Blog index missing");
+    const entry = blogIndexEntries(index).find((e) => e.slug === slug);
+    if (entryField(entry, "publicationId") === operationId) {
+      if (entryField(entry, "contentHash") !== contentHash)
+        return Response.json(
+          {
+            error: "Operation ID already belongs to different content",
+            notSaved: true,
+          },
+          { status: 409 },
+        );
+      return Response.json({
+        ok: true,
+        reused: true,
+        receipt: receipt(baseSha, slug, operationId),
+      });
     }
-
-    // 1. Render content/{locale}.tsx for each locale
-    const contentFiles = LOCALES.map((loc) => ({
+    if (body.mode === "create" && entry)
+      return Response.json(
+        {
+          error: "Slug already exists. Review and explicitly choose update.",
+          notSaved: true,
+        },
+        { status: 409 },
+      );
+    if (
+      body.mode === "update" &&
+      (!entry || body.expectedRevision !== revision(entry))
+    )
+      return Response.json(
+        {
+          error:
+            "Article changed or is missing. Refresh the existing revision and review again.",
+          notSaved: true,
+        },
+        { status: 409 },
+      );
+    const files = BLOG_LOCALES.map((loc) => ({
       path: `app/[locale]/blog/${slug}/content/${loc}.tsx`,
       content: renderContentFile(translations[loc], contentComponentName(loc)),
     }));
-
-    // 2. Render page.tsx and layout.tsx (one each, shared across locales)
-    const componentName = pascalCaseFromSlug(slug);
-    const pageFile = {
-      path: `app/[locale]/blog/${slug}/page.tsx`,
-      content: renderPageFile(translations, componentName),
-    };
-    const layoutFile = {
-      path: `app/[locale]/blog/${slug}/layout.tsx`,
-      content: renderLayoutFile(translations),
-    };
-
-    // 3. Fetch single source of truth (lib/blog/posts.ts) and patch it
-    const postsSrc = await getFileContent('lib/blog/posts.ts');
-    if (!postsSrc) {
-      return Response.json({ error: 'Could not fetch lib/blog/posts.ts from repo' }, { status: 500 });
-    }
-    const newPosts = updateBlogIndex(postsSrc, translations.en);
-
-    // 4. Commit all files atomically
-    const allFiles = [
-      ...contentFiles,
-      pageFile,
-      layoutFile,
-      { path: 'lib/blog/posts.ts', content: newPosts },
-    ];
-
+    files.push(
+      {
+        path: `app/[locale]/blog/${slug}/page.tsx`,
+        content: renderPageFile(translations, "BlogArticlePage", operationId),
+      },
+      {
+        path: `app/[locale]/blog/${slug}/layout.tsx`,
+        content: renderLayoutFile(translations),
+      },
+      {
+        path: "lib/blog/posts.ts",
+        content: updateBlogIndex(index, translations, operationId, contentHash),
+      },
+    );
     const result = await commitFiles({
-      files: allFiles,
-      message: `Add blog post: ${translations.en.title}\n\nGenerated by LedgerHound Blog Agent.\nSlug: ${slug}\nLocales: ${LOCALES.join(', ')}`,
+      files,
+      baseSha,
+      message: `Blog ${body.mode}: ${translations.en.title}\n\nBlog-Publish-ID: ${operationId}\nSlug: ${slug}`,
     });
-
-    logger.info({ slug, sha: result.sha }, '[blog-publish] Published');
-
     return Response.json({
       ok: true,
-      slug,
-      commit: { sha: result.sha, url: result.url },
-      filesCount: allFiles.length,
-      // URL will be live after Vercel deploys (~2 min)
-      previewUrl: `https://www.ledgerhound.vip/blog/${slug}`,
+      receipt: receipt(result.sha, slug, operationId, result.url),
     });
-  } catch (err: any) {
-    logger.error({ err: err.message, stack: err.stack }, '[blog-publish] Failed');
-    return Response.json({ error: 'Publish failed' }, { status: 500 });
+  } catch (err) {
+    if (err instanceof GitHubError && [409, 422].includes(err.status))
+      return Response.json(
+        {
+          error:
+            "GitHub changed during publishing. Reconcile the result before retrying.",
+          notSaved: true,
+        },
+        { status: 409 },
+      );
+    logger.error(
+      { error: err instanceof Error ? err.name : "unknown" },
+      "[blog-publish] result not confirmed",
+    );
+    return Response.json(
+      {
+        error:
+          "Publication result is unknown. Check the saved operation before retrying.",
+        unknown: true,
+      },
+      { status: 502 },
+    );
+  }
+}
+
+/** Authenticated read-only preflight/reconciliation and live VPS acceptance. */
+export async function GET(request: Request) {
+  const denied = await requireAdmin(request);
+  if (denied) return denied;
+  if (!configured())
+    return Response.json(
+      { error: "GitHub publishing not configured" },
+      { status: 503 },
+    );
+  const q = new URL(request.url).searchParams,
+    slug = q.get("slug"),
+    sha = q.get("sha"),
+    id = q.get("operationId");
+  if (
+    !validSlug(slug) ||
+    (sha && !/^[a-f0-9]{40}$/.test(sha)) ||
+    (id && !validId(id))
+  )
+    return Response.json(
+      { error: "Invalid publication reference" },
+      { status: 400 },
+    );
+  try {
+    const head = await getBranchHead(),
+      index = await getFileContent("lib/blog/posts.ts", head);
+    if (!index) throw new Error("Missing index");
+    const entry = blogIndexEntries(index).find((e) => e.slug === slug);
+    if (!sha) {
+      const found = id && entryField(entry, "publicationId") === id;
+      return Response.json({
+        exists: !!entry,
+        revision: revision(entry),
+        ...(found ? { receipt: receipt(head, slug, id) } : {}),
+      });
+    }
+    if (!id)
+      return Response.json({ error: "Operation ID required" }, { status: 400 });
+    const publicOrigin = origin(request);
+    const response = await fetch(publicOrigin + "/api/health", {
+      cache: "no-store",
+      redirect: "error",
+      signal: AbortSignal.timeout(10000),
+    });
+    if (!response.ok) throw new Error("Health unavailable");
+    const health = await response.json();
+    if (health.status !== "ok" || !/^[a-f0-9]{40}$/.test(health.version))
+      throw new Error("Invalid health");
+    if (!(await includesCommit(sha, health.version)))
+      return Response.json({ status: "queued", liveSha: health.version });
+    const pages = await Promise.all(
+      BLOG_LOCALES.map(async (loc) => {
+        const path = (loc === "en" ? "" : "/" + loc) + "/blog/" + slug;
+        const r = await fetch(publicOrigin + path, {
+          cache: "no-store",
+          redirect: "error",
+          signal: AbortSignal.timeout(10000),
+        });
+        return (
+          r.ok && (await r.text()).includes(`data-blog-publication="${id}"`)
+        );
+      }),
+    );
+    return Response.json({
+      status: pages.every(Boolean) ? "live" : "not-confirmed",
+      liveSha: health.version,
+      url: publicOrigin + "/blog/" + slug,
+    });
+  } catch {
+    return Response.json(
+      {
+        status: "unknown",
+        error:
+          "Could not confirm GitHub/VPS state. Nothing was published by this check.",
+      },
+      { status: 502 },
+    );
   }
 }
