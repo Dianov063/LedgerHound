@@ -2,6 +2,7 @@
 import { useEffect, useRef, useState } from "react";
 import ArticleContent from "@/components/blog/ArticleContent";
 import ArticleEditor from "@/components/blog/ArticleEditor";
+import PublicationStatus from "@/components/blog/PublicationStatus";
 import type { BlogArticle, BlogLocale } from "@/lib/blog-render/schema";
 import type { TavilyResult } from "@/lib/research/tavily";
 import {
@@ -61,6 +62,10 @@ export default function BlogAgentPage() {
     [preflight, setPreflight] = useState<Preflight | null>(null),
     [overwrite, setOverwrite] = useState(false);
   const [live, setLive] = useState("");
+  const [publicationCheckedAt, setPublicationCheckedAt] = useState<Date | null>(
+    null,
+  );
+  const [publicationError, setPublicationError] = useState("");
   const inFlight = useRef(false),
     mounted = useRef(true);
   useEffect(() => {
@@ -214,6 +219,8 @@ export default function BlogAgentPage() {
       );
     setDraft({ ...next, receipt: result.receipt });
     setLive("queued");
+    setPublicationCheckedAt(null);
+    setPublicationError("");
   }
   if (!key)
     return (
@@ -362,6 +369,8 @@ export default function BlogAgentPage() {
                       setDraft(next);
                       setPreflight(null);
                       setLive("");
+                      setPublicationCheckedAt(null);
+                      setPublicationError("");
                     }
                   })
                   .catch(() => setError("Не удалось импортировать черновик"));
@@ -381,6 +390,8 @@ export default function BlogAgentPage() {
                 setDraft(newBlogDraft());
                 setPreflight(null);
                 setLive("");
+                setPublicationCheckedAt(null);
+                setPublicationError("");
                 setResults([]);
               }
             }}
@@ -901,16 +912,6 @@ export default function BlogAgentPage() {
             )}
             {draft.receipt && (
               <>
-                <p role="status">
-                  Сохранено в GitHub.{" "}
-                  {live === "live"
-                    ? "Публикация подтверждена на VPS во всех 6 языках."
-                    : live === "unknown"
-                      ? "Состояние VPS не удалось прочитать."
-                      : live === "not-confirmed"
-                        ? "Версия сайта обновилась, но нужная статья пока не подтверждена."
-                        : "Ожидает сборки и проверки на VPS."}
-                </p>
                 <a
                   className="block underline"
                   href={draft.receipt.url}
@@ -926,28 +927,51 @@ export default function BlogAgentPage() {
                   onClick={() =>
                     void run("Проверка публикации на сайте", async () => {
                       const r = draft.receipt!;
-                      const d = await request<{ status: string; url?: string }>(
-                        "/api/blog-agent/publish?sha=" +
-                          r.sha +
-                          "&slug=" +
-                          encodeURIComponent(r.slug) +
-                          "&operationId=" +
-                          r.operationId,
-                      );
-                      setLive(d.status);
+                      setPublicationError("");
+                      try {
+                        const d = await request<{
+                          status: string;
+                          url?: string;
+                        }>(
+                          "/api/blog-agent/publish?sha=" +
+                            r.sha +
+                            "&slug=" +
+                            encodeURIComponent(r.slug) +
+                            "&operationId=" +
+                            r.operationId,
+                        );
+                        setLive(
+                          [
+                            "live",
+                            "queued",
+                            "not-confirmed",
+                            "unknown",
+                          ].includes(d.status)
+                            ? d.status
+                            : "unknown",
+                        );
+                      } catch (e) {
+                        setLive("unknown");
+                        setPublicationError(
+                          e instanceof Error ? e.message : "Ответ не получен",
+                        );
+                      } finally {
+                        setPublicationCheckedAt(new Date());
+                      }
                     })
                   }
                 >
-                  Проверить публикацию на сайте
+                  {busy === "Проверка публикации на сайте"
+                    ? "Проверяю…"
+                    : "Проверить публикацию на сайте"}
                 </button>
-                {live === "live" && (
-                  <a
-                    className="block underline"
-                    href={"/blog/" + draft.receipt.slug}
-                  >
-                    Открыть опубликованную статью
-                  </a>
-                )}
+                <PublicationStatus
+                  status={live}
+                  checking={busy === "Проверка публикации на сайте"}
+                  checkedAt={publicationCheckedAt}
+                  error={publicationError}
+                  articleHref={"/blog/" + draft.receipt.slug}
+                />
               </>
             )}
           </section>

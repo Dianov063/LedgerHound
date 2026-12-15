@@ -98,6 +98,19 @@ function seed(approved = false) {
   localStorage.setItem(BLOG_DRAFT_KEY, JSON.stringify(d));
   return d;
 }
+function seedPublication() {
+  const d = seed(true);
+  d.attempt = { operationId: id, mode: "create" };
+  d.receipt = {
+    sha: "c".repeat(40),
+    slug: "recipient-check-guide",
+    operationId: id,
+    url: "https://github.com/Dianov063/LedgerHound/commit/" + "c".repeat(40),
+    status: "queued",
+  };
+  localStorage.setItem(BLOG_DRAFT_KEY, JSON.stringify(d));
+  return d;
+}
 describe("blog editor user flow", () => {
   it.each(["known", "unknown"] as const)(
     "only a positive notSaved response unlocks editing: %s",
@@ -256,5 +269,99 @@ describe("blog editor user flow", () => {
     const d = seed();
     d.attempt = { operationId: id, mode: "create" };
     expect(() => changeArticle(d, "en", blogArticle())).toThrow();
+  });
+  it("immediately shows progress beside the button, then scrolls and focuses an unchanged queued result on every check", async () => {
+    const original = seedPublication();
+    render(<BlogPage />);
+    await login();
+    const result = screen.getByTestId("blog-publication-result");
+    const scroll = vi.fn();
+    Object.defineProperty(result, "scrollIntoView", { value: scroll });
+    let finish!: (response: Response) => void;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string, init?: RequestInit) => {
+        if (url.includes("publish?sha="))
+          return new Promise<Response>((resolve) => {
+            finish = resolve;
+          });
+        return fetcher(url, init);
+      }),
+    );
+    for (let attempt = 0; attempt < 2; attempt++) {
+      scroll.mockClear();
+      fireEvent.click(
+        screen.getByRole("button", { name: "Проверить публикацию на сайте" }),
+      );
+      expect(screen.getByRole("button", { name: "Проверяю…" })).toBeDisabled();
+      expect(result).toHaveTextContent("Проверяю публикацию…");
+      expect(result).toHaveAttribute("aria-busy", "true");
+      expect(scroll).toHaveBeenCalledWith(
+        expect.objectContaining({ block: "center" }),
+      );
+      finish(Response.json({ status: "queued" }));
+      await waitFor(() => expect(result).toHaveAttribute("aria-busy", "false"));
+      expect(result).toHaveTextContent("Статья сохранена. Ожидает публикации");
+      expect(result).toHaveTextContent("Последняя проверка:");
+      await waitFor(() => expect(result).toHaveFocus());
+      expect(scroll.mock.calls.length).toBeGreaterThanOrEqual(2);
+    }
+    expect(
+      parseBlogDraft(localStorage.getItem(BLOG_DRAFT_KEY)!).receipt,
+    ).toEqual(original.receipt);
+    expect(
+      screen.queryByRole("link", { name: "Открыть опубликованную статью" }),
+    ).not.toBeInTheDocument();
+  });
+  it("shows a failed recheck locally and clears an earlier success without changing publication identity", async () => {
+    const original = seedPublication();
+    render(<BlogPage />);
+    await login();
+    fireEvent.click(
+      screen.getByRole("button", { name: "Проверить публикацию на сайте" }),
+    );
+    await screen.findByText("Статья опубликована");
+    expect(
+      screen.getByRole("link", { name: "Открыть опубликованную статью" }),
+    ).toBeVisible();
+    const result = screen.getByTestId("blog-publication-result");
+    const scroll = vi.fn();
+    Object.defineProperty(result, "scrollIntoView", { value: scroll });
+    const failedRead = vi.fn(async () =>
+      Response.json({ error: "Site temporarily unavailable" }, { status: 502 }),
+    );
+    vi.stubGlobal("fetch", failedRead);
+    fireEvent.click(
+      screen.getByRole("button", { name: "Проверить публикацию на сайте" }),
+    );
+    await screen.findByText("Не удалось проверить публикацию");
+    expect(result).toHaveTextContent("Site temporarily unavailable");
+    expect(result).toHaveFocus();
+    expect(
+      screen.queryByRole("link", { name: "Открыть опубликованную статью" }),
+    ).not.toBeInTheDocument();
+    expect(
+      parseBlogDraft(localStorage.getItem(BLOG_DRAFT_KEY)!).receipt,
+    ).toEqual(original.receipt);
+    expect(failedRead).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    ["not-confirmed", "Страницы статьи ещё не подтверждены"],
+    ["unrecognised", "Не удалось проверить публикацию"],
+  ])("does not present %s as published", async (status, heading) => {
+    seedPublication();
+    render(<BlogPage />);
+    await login();
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => Response.json({ status })),
+    );
+    fireEvent.click(
+      screen.getByRole("button", { name: "Проверить публикацию на сайте" }),
+    );
+    await screen.findByText(heading);
+    expect(
+      screen.queryByRole("link", { name: "Открыть опубликованную статью" }),
+    ).not.toBeInTheDocument();
   });
 });
