@@ -472,6 +472,36 @@ async function s3ListJson<T>(prefix: string): Promise<T[]> {
   return (await s3ListJsonEntries<T>(prefix)).map((entry) => entry.value);
 }
 
+/** Complete private intake for the owner digest. Never use the best-effort admin loader here. */
+export async function listAllNonCryptoReportsStrict(): Promise<NonCryptoScamReport[]> {
+  const client = getS3();
+  const keys = new Set<string>();
+  const tokens = new Set<string>();
+  let token: string | undefined;
+  do {
+    const page = await client.send(new ListObjectsV2Command({
+      Bucket: bucket(), Prefix: `${PREFIX}/reports/`, ContinuationToken: token,
+    }));
+    for (const object of page.Contents || []) {
+      if (!object.Key) throw new Error('Payment report listing contains no key');
+      keys.add(object.Key);
+    }
+    token = page.IsTruncated ? page.NextContinuationToken : undefined;
+    if (page.IsTruncated && (!token || tokens.has(token))) throw new Error('Incomplete payment report pagination');
+    if (token) tokens.add(token);
+  } while (token);
+  const allKeys = [...keys];
+  const reports: NonCryptoScamReport[] = [];
+  for (let i = 0; i < allKeys.length; i += 16) {
+    const batch = await Promise.all(allKeys.slice(i, i + 16).map(async Key => {
+      const data = await client.send(new GetObjectCommand({ Bucket: bucket(), Key }));
+      return JSON.parse(await streamToString(data.Body)) as NonCryptoScamReport;
+    }));
+    reports.push(...batch);
+  }
+  return reports;
+}
+
 async function s3ListObjects(prefix: string): Promise<{ key: string; lastModified?: Date }[]> {
   const out: { key: string; lastModified?: Date }[] = [];
   let continuationToken: string | undefined;

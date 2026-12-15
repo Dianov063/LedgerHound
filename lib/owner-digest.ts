@@ -1,5 +1,5 @@
 /**
- * Daily owner digest of the public crypto scam database (package 58, stage 2).
+ * Daily owner digest of both crypto and payment complaint intakes.
  *
  * Once a day the owner receives the number of complaints that arrived during the previous
  * calendar day in America/New_York. scripts/cron-runner.mjs calls the route every 15 minutes;
@@ -22,6 +22,8 @@ import { createHash } from 'crypto';
 import type { CreateEmailOptions } from 'resend';
 import type { ScamReport, ScamType } from './scam-db';
 import type { SendResult } from './idempotent-email';
+import type { NonCryptoScamReport } from './non-crypto-scam-db';
+import { CATEGORY_OPTIONS, type NonCryptoScamCategory } from './payment-report-fields';
 
 /** Must stay equal to the owner-digest job's timeZone in scripts/cron-runner.mjs (a test checks it). */
 export const OWNER_DIGEST_TIME_ZONE = 'America/New_York';
@@ -62,12 +64,25 @@ export interface DigestDay {
 export interface DigestData {
   day: DigestDay;
   total: number;
+  /** Legacy crypto counters retained for existing readers/frozen records. See sources for both intakes. */
   byStatus: Record<(typeof DIGEST_STATUSES)[number], number>;
   byCategory: Record<ScamType, number>;
   /** Reports with a status or category this digest does not know (shown only when > 0). */
   unrecognized: { status: number; category: number };
   reportsScanned: number;
   generatedAt: string;
+  /** Absent only in messages frozen before the combined digest was introduced. */
+  sources?: {
+    crypto: DigestCounts<(typeof DIGEST_STATUSES)[number], ScamType>;
+    payments: DigestCounts<'pending' | 'accepted' | 'rejected', NonCryptoScamCategory>;
+  };
+}
+export interface DigestCounts<S extends string, C extends string> {
+  total: number;
+  byStatus: Record<S, number>;
+  byCategory: Record<C, number>;
+  unrecognized: { status: number; category: number };
+  reportsScanned: number;
 }
 
 /* ── time zone arithmetic (Intl only, no dependencies) ── */
@@ -127,7 +142,7 @@ export function digestTargetDay(now: Date, timeZone = OWNER_DIGEST_TIME_ZONE, se
 }
 
 /* ── aggregation ── */
-export function buildDigest(reports: ScamReport[], day: DigestDay, now: Date): DigestData {
+export function buildDigest(reports: ScamReport[], day: DigestDay, now: Date, paymentReports: NonCryptoScamReport[] = []): DigestData {
   const start = Date.parse(day.startUtc);
   const end = Date.parse(day.endUtc);
   const byStatus = { pending: 0, verified: 0, rejected: 0 };
@@ -144,7 +159,27 @@ export function buildDigest(reports: ScamReport[], day: DigestDay, now: Date): D
     if (DIGEST_CATEGORIES.includes(r.platformType)) byCategory[r.platformType]++;
     else unrecognized.category++;
   }
-  return { day, total, byStatus, byCategory, unrecognized, reportsScanned: reports.length, generatedAt: now.toISOString() };
+  const crypto: DigestCounts<(typeof DIGEST_STATUSES)[number], ScamType> = {
+    total, byStatus, byCategory, unrecognized, reportsScanned: reports.length,
+  };
+  const payments: DigestCounts<'pending' | 'accepted' | 'rejected', NonCryptoScamCategory> = {
+    total: 0, byStatus: { pending: 0, accepted: 0, rejected: 0 },
+    byCategory: Object.fromEntries(CATEGORY_OPTIONS.map(c => [c.value, 0])) as Record<NonCryptoScamCategory, number>,
+    unrecognized: { status: 0, category: 0 }, reportsScanned: paymentReports.length,
+  };
+  for (const r of paymentReports) {
+    const at = Date.parse(r?.createdAt);
+    if (!Number.isFinite(at)) throw new DigestReadError('a payment report has no readable createdAt; the digest would be incomplete');
+    if (at < start || at >= end) continue;
+    payments.total++;
+    if (Object.hasOwn(payments.byStatus, r.status)) payments.byStatus[r.status]++;
+    else payments.unrecognized.status++;
+    if (Object.hasOwn(payments.byCategory, r.category)) payments.byCategory[r.category]++;
+    else payments.unrecognized.category++;
+  }
+  return { day, total: total + payments.total, byStatus, byCategory,
+    unrecognized: {status: unrecognized.status + payments.unrecognized.status, category: unrecognized.category + payments.unrecognized.category},
+    reportsScanned: reports.length + paymentReports.length, generatedAt: now.toISOString(), sources: { crypto, payments } };
 }
 
 /* ── e-mail (counts only) ── */
@@ -155,9 +190,15 @@ export function renderDigestEmail(data: DigestData): { subject: string; html: st
   const noun = data.total === 1 ? 'complaint' : 'complaints';
   const subject = `LedgerHound daily digest ${day.day}: ${data.total} new scam ${noun}`;
   const statusRows: [string, number][] = [['Pending review', data.byStatus.pending], ['Approved (verified)', data.byStatus.verified], ['Rejected', data.byStatus.rejected]];
-  if (data.unrecognized.status) statusRows.push(['Other status', data.unrecognized.status]);
+  const cryptoUnknown = data.sources?.crypto.unrecognized || data.unrecognized;
+  if (cryptoUnknown.status) statusRows.push(['Other status', cryptoUnknown.status]);
   const categoryRows: [string, number][] = DIGEST_CATEGORIES.map((c) => [CATEGORY_LABELS[c], data.byCategory[c]]);
-  if (data.unrecognized.category) categoryRows.push(['Unrecognized category', data.unrecognized.category]);
+  if (cryptoUnknown.category) categoryRows.push(['Unrecognized category', cryptoUnknown.category]);
+  const payment = data.sources?.payments;
+  const paymentStatuses: [string, number][] = payment ? [['Pending review', payment.byStatus.pending], ['Accepted', payment.byStatus.accepted], ['Rejected', payment.byStatus.rejected]] : [];
+  const paymentCategories: [string, number][] = payment ? CATEGORY_OPTIONS.map(c => [c.label, payment.byCategory[c.value]]) : [];
+  if (payment?.unrecognized.status) paymentStatuses.push(['Other status', payment.unrecognized.status]);
+  if (payment?.unrecognized.category) paymentCategories.push(['Unrecognized category', payment.unrecognized.category]);
   const window = `${day.day} (${day.timeZone}; ${day.startUtc} to ${day.endUtc} UTC, ${day.hours} h)`;
   const table = (title: string, rows: [string, number][]) =>
     `<h3 style="margin:16px 0 6px;font-size:15px">${esc(title)}</h3><table style="border-collapse:collapse;font-size:14px">${rows
@@ -166,19 +207,24 @@ export function renderDigestEmail(data: DigestData): { subject: string; html: st
 <h2 style="font-size:18px;margin:0 0 8px">Scam database: daily digest</h2>
 <p style="margin:0 0 4px">New complaints received on ${esc(window)}:</p>
 <p style="font-size:28px;margin:4px 0 12px"><b>${data.total}</b></p>
+<h2 style="font-size:18px">Crypto complaints: ${data.sources?.crypto.total ?? data.total}</h2>
 ${table('Current status of these complaints', statusRows)}
 ${table('By category', categoryRows)}
+${payment ? `<h2 style="font-size:18px">Payment complaints: ${payment.total}</h2>${table('Payment complaint status', paymentStatuses)}${table('Payment complaint categories', paymentCategories)}` : ''}
 <p style="color:#64748b;font-size:12px;margin-top:18px">Statuses as of ${esc(data.generatedAt)}. Counts only; complaint details are in the admin panel.</p>
 </div>`;
   const text = [
     'Scam database: daily digest',
     `New complaints received on ${window}: ${data.total}`,
+    `Crypto complaints: ${data.sources?.crypto.total ?? data.total}`,
     '',
     'Current status of these complaints:',
     ...statusRows.map(([k, v]) => `  ${k}: ${v}`),
     '',
     'By category:',
     ...categoryRows.map(([k, v]) => `  ${k}: ${v}`),
+    ...(payment ? ['', `Payment complaints: ${payment.total}`, 'Payment complaint status:', ...paymentStatuses.map(([k,v]) => `  ${k}: ${v}`),
+      'Payment complaint categories:', ...paymentCategories.map(([k,v]) => `  ${k}: ${v}`)] : []),
     '',
     `Statuses as of ${data.generatedAt}. Counts only; complaint details are in the admin panel.`,
   ].join('\n');
@@ -222,6 +268,7 @@ export interface DigestRecord {
 export interface DigestStore {
   /** Every report; must throw when any object cannot be listed or read. */
   listReportsStrict(): Promise<ScamReport[]>;
+  listPaymentReportsStrict(): Promise<NonCryptoScamReport[]>;
   readRecord(day: string): Promise<DigestRecord | null>;
   /** Creates the record only if none exists; false when another run created it first. */
   createRecord(day: string, record: DigestRecord): Promise<boolean>;
@@ -244,8 +291,12 @@ export async function runOwnerDigest(opts: { now: Date; config: DigestConfig; st
   const { now, config, store, send, dryRun } = opts;
   if (!config.enabled && !dryRun) return { status: 'disabled' };
   const day = digestTargetDay(now, config.timeZone);
+  const readDigest = async () => {
+    const [crypto, payments] = await Promise.all([store.listReportsStrict(), store.listPaymentReportsStrict()]);
+    return buildDigest(crypto, day, now, payments);
+  };
   if (dryRun) {
-    const digest = buildDigest(await store.listReportsStrict(), day, now);
+    const digest = await readDigest();
     return { status: 'dry-run', digest, subject: renderDigestEmail(digest).subject };
   }
 
@@ -253,7 +304,7 @@ export async function runOwnerDigest(opts: { now: Date; config: DigestConfig; st
   let record = await store.readRecord(day.day);
   const resent = !!record;
   if (!record) {
-    const digest = buildDigest(await store.listReportsStrict(), day, now);
+    const digest = await readDigest();
     const rendered = renderDigestEmail(digest);
     const email: DigestEmail = { from: config.from, to: config.to, subject: rendered.subject, html: rendered.html, text: rendered.text };
     const fresh: DigestRecord = { day: day.day, state: 'pending', idempotencyKey: digestIdempotencyKey(day.day, email), email, digest, builtAt: now.toISOString() };

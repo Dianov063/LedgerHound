@@ -3,6 +3,7 @@ import { requireCronOrAdmin } from '@/lib/admin-auth';
 import { ALREADY_RUNNING, withRunLock } from '@/lib/run-lock';
 import { EmailNotSentError, sendEmail } from '@/lib/idempotent-email';
 import { createOwnerDigestRecord, listAllReportsStrict, markOwnerDigestDelivered, readOwnerDigestRecord } from '@/lib/scam-db';
+import { listAllNonCryptoReportsStrict } from '@/lib/non-crypto-scam-db';
 import { DigestNotDeliveredError, digestConfigFromEnv, runOwnerDigest, type DigestRecord, type DigestStore } from '@/lib/owner-digest';
 
 export const dynamic = 'force-dynamic';
@@ -11,6 +12,7 @@ export const maxDuration = 120;
 
 const store: DigestStore = {
   listReportsStrict: listAllReportsStrict,
+  listPaymentReportsStrict: listAllNonCryptoReportsStrict,
   readRecord: (day) => readOwnerDigestRecord<DigestRecord>(day),
   createRecord: (day, record) => createOwnerDigestRecord(day, record),
   markDelivered: (day, result, at) => markOwnerDigestDelivered(day, result, at),

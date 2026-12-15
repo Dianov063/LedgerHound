@@ -111,6 +111,7 @@ function memoryStore(reports: ScamReport[] = []) {
     reports,
     fail: {},
     async listReportsStrict() { if (store.fail.list) throw store.fail.list; return store.reports; },
+    async listPaymentReportsStrict() { return []; },
     async readRecord(day) { if (store.fail.read) throw store.fail.read; const r = records.get(day); return r ? structuredClone(r) : null; },
     async createRecord(day, record) { if (store.fail.create) throw store.fail.create; if (records.has(day)) return false; records.set(day, structuredClone(record)); return true; },
     async markDelivered(day, result, at) { if (store.fail.mark) throw store.fail.mark; const r = records.get(day)!; records.set(day, { ...r, state: 'delivered', result, deliveredAt: at }); },
