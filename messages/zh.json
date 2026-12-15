@@ -1065,7 +1065,7 @@
     },
     "paymentsHome": {
       "title": "举报支付诈骗 — Zelle、Cash App、Venmo | LedgerHound",
-      "description": "举报拿走你钱的人，提醒下一个买家。免费、私密、约四分钟。也可以在付款前先查一下收款方。"
+      "description": "举报支付诈骗，帮助提醒他人。免费、保护隐私，无需注册。也可以在付款前先查询收款方。"
     },
     "paymentScamReport": {
       "title": "举报支付诈骗 | Zelle、Cash App、Telegram、Apple Cash",
@@ -1239,7 +1239,7 @@
   },
   "payments_home": {
     "kicker": "举报诈骗",
-    "title": "举报拿走你钱的人。",
+    "title": "被骗了？告诉我们你把钱转给了谁。",
     "lede": "Zelle、Cash App、Venmo、PayPal、银行转账或交易平台卖家。四分钟，无需注册，关于你的信息永远不会被公开。",
     "cta": "举报诈骗",
     "cta_sub": "大约需要 4 分钟",

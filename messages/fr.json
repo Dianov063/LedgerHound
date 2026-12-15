@@ -1065,7 +1065,7 @@
     },
     "paymentsHome": {
       "title": "Signaler une arnaque au paiement — Zelle, Cash App, Venmo | LedgerHound",
-      "description": "Signalez la personne qui a pris votre argent et prévenez le suivant. Gratuit, confidentiel, environ quatre minutes. Ou vérifiez un destinataire avant de payer."
+      "description": "Signalez une arnaque au paiement et aidez à prévenir d’autres victimes. Gratuit, confidentiel et sans inscription. Ou vérifiez le destinataire avant de payer."
     },
     "paymentScamReport": {
       "title": "Signaler une arnaque de paiement | Zelle, Cash App, Telegram, Apple Cash",
@@ -1239,7 +1239,7 @@
   },
   "payments_home": {
     "kicker": "SIGNALER UNE ARNAQUE",
-    "title": "Signalez la personne qui a pris votre argent.",
+    "title": "Victime d’une arnaque ? Dites-nous qui vous avez payé.",
     "lede": "Zelle, Cash App, Venmo, PayPal, virement bancaire ou vendeur sur une marketplace. Quatre minutes, sans compte, et rien vous concernant n’est jamais publié.",
     "cta": "Signaler une arnaque",
     "cta_sub": "Environ 4 minutes",

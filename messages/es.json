@@ -1065,7 +1065,7 @@
     },
     "paymentsHome": {
       "title": "Denunciar una estafa de pago — Zelle, Cash App, Venmo | LedgerHound",
-      "description": "Denuncia a quien se llevó tu dinero y advierte al siguiente comprador. Gratis, privado, unos cuatro minutos. O comprueba un destinatario antes de pagar."
+      "description": "Reporta una estafa de pago y ayuda a advertir a otras personas. Gratis, confidencial y sin registro. O verifica al destinatario antes de pagar."
     },
     "paymentScamReport": {
       "title": "Denuncia una estafa de pago | Zelle, Cash App, Telegram, Apple Cash",
@@ -1239,7 +1239,7 @@
   },
   "payments_home": {
     "kicker": "DENUNCIAR UNA ESTAFA",
-    "title": "Denuncia a quien se llevó tu dinero.",
+    "title": "¿Te estafaron? Cuéntanos a quién le pagaste.",
     "lede": "Zelle, Cash App, Venmo, PayPal, transferencia bancaria o un vendedor de marketplace. Cuatro minutos, sin cuenta, y nunca se publica nada sobre ti.",
     "cta": "Denunciar una estafa",
     "cta_sub": "Tarda unos 4 minutos",

@@ -1065,7 +1065,7 @@
     },
     "paymentsHome": {
       "title": "Report a Payment Scam — Zelle, Cash App, Venmo | LedgerHound",
-      "description": "Report the person who took your money and warn the next buyer. Free, private, about four minutes. Or check a recipient before you pay."
+      "description": "Report a payment scam and help warn others. Free, private and no account required. Or check a recipient before you pay."
     },
     "paymentScamReport": {
       "title": "Report a Payment Scam | Zelle, Cash App, Telegram, Apple Cash",
@@ -1239,7 +1239,7 @@
   },
   "payments_home": {
     "kicker": "REPORT A SCAM",
-    "title": "Report the person who took your money.",
+    "title": "Scammed? Tell us who you paid.",
     "lede": "Zelle, Cash App, Venmo, PayPal, bank transfer or a marketplace seller. Four minutes, no account, nothing about you is ever published.",
     "cta": "Report a scam",
     "cta_sub": "Takes about 4 minutes",
