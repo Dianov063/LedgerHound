@@ -413,18 +413,22 @@ export function independentReportIds(reports: NonCryptoScamReport[]): string[] {
   return independent;
 }
 
-async function streamToString(stream: any): Promise<string> {
+async function streamToString(stream: any, signal?: AbortSignal): Promise<string> {
   const chunks: Uint8Array[] = [];
-  for await (const chunk of stream) {
+  const abort = () => stream.destroy?.(Object.assign(new Error('Read aborted'),{name:'AbortError'}));
+  if(signal?.aborted){stream.destroy?.();signal.throwIfAborted();}
+  signal?.addEventListener('abort',abort,{once:true});
+  try{for await (const chunk of stream) {
     chunks.push(typeof chunk === 'string' ? new TextEncoder().encode(chunk) : chunk);
-  }
+  }}finally{signal?.removeEventListener('abort',abort);}
   return new TextDecoder().decode(Buffer.concat(chunks));
 }
 
-async function s3Get<T>(key: string): Promise<T | null> {
+async function s3Get<T>(key: string, signal?: AbortSignal): Promise<T | null> {
   try {
-    const data = await getS3().send(new GetObjectCommand({ Bucket: bucket(), Key: `${PREFIX}/${key}` }));
-    return JSON.parse(await streamToString(data.Body)) as T;
+    const client=getS3(),command=new GetObjectCommand({ Bucket: bucket(), Key: `${PREFIX}/${key}` });
+    const data = signal?await client.send(command,{abortSignal:signal}):await client.send(command);
+    return JSON.parse(await streamToString(data.Body,signal)) as T;
   } catch (err: any) {
     if (err.name === 'NoSuchKey' || err.$metadata?.httpStatusCode === 404) return null;
     throw err;
@@ -926,9 +930,10 @@ export async function searchPaymentIdentity(input: {
   country?: string;
   rail: PaymentRail;
   paymentIdentifier: string;
+  signal?: AbortSignal;
 }): Promise<PaymentIdentityPublicView | null> {
   const identity = normalizePaymentIdentifier(input.rail, input.paymentIdentifier, input.country);
-  const summary = await s3Get<PaymentIdentitySummary>(`identities/${identity.hash}.json`);
+  const summary = await s3Get<PaymentIdentitySummary>(`identities/${identity.hash}.json`,input.signal);
   return summary ? publicView(summary) : null;
 }
 
@@ -941,6 +946,7 @@ export async function searchPublicPaymentIdentities(input: {
   country?: string;
   rail?: PaymentRail;
   paymentIdentifier: string;
+  signal?: AbortSignal;
 }): Promise<PaymentIdentityPublicView[]> {
   const country = input.country?.toLowerCase() === ALL_PAYMENT_SEARCH ? undefined : input.country;
   if (paymentSearchNeedsCountry(country, input.rail, input.paymentIdentifier)) {
@@ -952,7 +958,7 @@ export async function searchPublicPaymentIdentities(input: {
       variants.set(normalizePaymentIdentifier(input.rail, value, country).hash, value);
     }
     const rows = await Promise.all([...variants].map(async ([hash, value]) => {
-      const match = await searchPaymentIdentity({ country, rail: input.rail!, paymentIdentifier: value });
+      const match = await searchPaymentIdentity({ country, rail: input.rail!, paymentIdentifier: value, signal:input.signal });
       if (match && (match.identityHash !== hash || match.country !== normalizeCountry(country) || match.rail !== input.rail)) {
         throw new Error('Inconsistent public payment identity');
       }
@@ -960,7 +966,7 @@ export async function searchPublicPaymentIdentities(input: {
     }));
     return rows.filter((row): row is PaymentIdentityPublicView => row !== null);
   }
-  const index = await getPublicPaymentIdentityIndex();
+  const index = await getPublicPaymentIdentityIndex(input.signal);
   const candidates = new Map<string, { entry: PaymentIdentityPublicView; identifier: string }>();
   const variantsByScope = new Map<string, string[]>();
   for (const entry of index) {
@@ -989,7 +995,7 @@ export async function searchPublicPaymentIdentities(input: {
   for (let offset = 0; offset < entries.length; offset += 8) {
     const batch = await Promise.all(entries.slice(offset, offset + 8).map(async ({ entry, identifier }) => {
       const current = await searchPaymentIdentity({
-        country: entry.country, rail: entry.rail, paymentIdentifier: identifier,
+        country: entry.country, rail: entry.rail, paymentIdentifier: identifier, signal:input.signal,
       });
       if (!current) throw new Error('Public payment identity is missing');
       if (current.identityHash !== entry.identityHash || current.country !== entry.country || current.rail !== entry.rail) {
@@ -1006,8 +1012,8 @@ export async function getNonCryptoStats(): Promise<NonCryptoStats> {
   return (await s3Get<NonCryptoStats>('index/stats.json')) || defaultStats();
 }
 
-export async function getPublicPaymentIdentityIndex(): Promise<PaymentIdentityPublicView[]> {
-  const index = (await s3Get<PaymentIdentityPublicView[]>('index/identities.json')) || [];
+export async function getPublicPaymentIdentityIndex(signal?: AbortSignal): Promise<PaymentIdentityPublicView[]> {
+  const index = (await s3Get<PaymentIdentityPublicView[]>('index/identities.json',signal)) || [];
   return index.filter((i) => i.publicEligible);
 }
 
