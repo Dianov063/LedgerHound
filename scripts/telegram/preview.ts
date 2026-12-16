@@ -14,12 +14,12 @@ const deps:Dependencies={store,botId:'1234567890',stateSecret:'local-preview-fic
     async clear(chatId,messageId){const m=messages.find(m=>m.id===messageId);if(m?.reply)m.reply={...m.reply,reply_markup:{inline_keyboard:[]}};},
     async photo(chatId,url,caption){messages.push({id:++id,photo:true,caption});return id;},async answer(){}}};
 const key=actorKey(deps.stateSecret,deps.botId,42);
-const html=readFileSync(new URL('./preview.html',import.meta.url));
+const htmlPath=new URL('./preview.html',import.meta.url);
 const logo=readFileSync(new URL('../../public/logo-mark-transparent.png',import.meta.url));
 let busy=false;
 createServer(async(req,res)=>{
   res.setHeader('Cache-Control','no-store');
-  if(req.method==='GET'&&req.url==='/'){res.setHeader('Content-Type','text/html; charset=utf-8');res.end(html);return;}
+  if(req.method==='GET'&&req.url==='/'){res.setHeader('Content-Type','text/html; charset=utf-8');res.end(readFileSync(htmlPath));return;}
   if(req.method==='GET'&&req.url==='/logo.png'){res.setHeader('Content-Type','image/png');res.end(logo);return;}
   if(req.method!=='POST'||req.url!=='/preview'||!['http://127.0.0.1:3089','http://localhost:3089'].includes(req.headers.origin||'')){res.writeHead(403);res.end();return;}
   if(busy){res.writeHead(409);res.end();return;}busy=true;
