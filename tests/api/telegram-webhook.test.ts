@@ -35,14 +35,17 @@ it('is opt-in and rejects unauthenticated requests before reading state or sendi
   expect(fake.data.size).toBe(0);expect(fake.sends).toHaveLength(0);
 });
 it('accepts a real private update, persists the reply and ignores redelivery',async()=>{
-  expect((await POST(req())).status).toBe(200);expect(fake.sends).toHaveLength(1);
-  expect(fake.sends[0].chat_id).toBe(42);expect(fake.sends[0].text).toContain('LedgerHound');
-  expect((await POST(req())).status).toBe(200);expect(fake.sends).toHaveLength(1);
+  expect((await POST(req())).status).toBe(200);expect(fake.sends).toHaveLength(2);
+  expect(fake.sends[0].photo).toBe('https://www.ledgerhound.vip/logo-mark-transparent.png');
+  expect(fake.sends[1].chat_id).toBe(42);expect(fake.sends[1].text).toContain('LedgerHound');
+  expect(fake.sends[1].entities).toEqual([{type:'bold',offset:0,length:11}]);
+  expect(fake.sends[1].parse_mode).toBeUndefined();
+  expect((await POST(req())).status).toBe(200);expect(fake.sends).toHaveLength(2);
   expect(fake.configs[0].retry).toBe(false);expect(fake.configs[0].signal()).toBeInstanceOf(AbortSignal);
 });
 it('recovers a lost CAS response using the persisted reply, without duplicating it',async()=>{
   fake.loseWrite=true;expect((await POST(req())).status).toBe(503);expect(fake.sends).toHaveLength(0);
-  expect((await POST(req())).status).toBe(200);expect(fake.sends).toHaveLength(1);
+  expect((await POST(req())).status).toBe(200);expect(fake.sends).toHaveLength(2);
 });
 it.each(['TELEGRAM_BOT_TOKEN','TELEGRAM_STATE_SECRET','UPSTASH_REDIS_REST_URL','UPSTASH_REDIS_REST_TOKEN'])('refuses missing %s with no memory fallback',async name=>{
   vi.stubEnv(name,'');expect((await POST(req())).status).toBe(503);expect(fake.sends).toHaveLength(0);

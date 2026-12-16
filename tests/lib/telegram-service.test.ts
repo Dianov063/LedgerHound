@@ -5,6 +5,7 @@ import {resolve} from 'node:path';
 import {handleUpdate,actorKey,type Dependencies} from '@/lib/telegram/service';
 import {initial,type State,type Reply} from '@/lib/telegram/engine';
 import {copy,LOCALES} from '@/lib/telegram/copy';
+import {chatCopy} from '@/lib/telegram/chat-copy';
 import {parseState,type StateStore,type StoredState} from '@/lib/telegram/store';
 import {DeliveryError} from '@/lib/telegram/transport';
 import type {ActorUpdate} from '@/lib/telegram/protocol';
@@ -23,15 +24,22 @@ class Memory implements StateStore {
 }
 function fixture(){
   const store=new Memory(),messages:{chatId:number;reply:Reply;messageId:number}[]=[],acks:unknown[]=[];
+  const touched=new Map<number,typeof messages[number]>(),photos:unknown[]=[],operations:unknown[]=[];
   let now=Date.now();
   const deps:Dependencies={store,search,stateSecret:'fictional-state-secret-'.repeat(3),botId:'1234567890',origin:'https://www.ledgerhound.vip',now:()=>now,
-    transport:{async send(chatId,reply){const messageId=messages.length+1;messages.push({chatId,reply,messageId});return messageId;},async answer(...args){acks.push(args);}}};
+    transport:{
+      async send(chatId,reply){const messageId=messages.length+1;const message={chatId,reply,messageId};messages.push(message);touched.set(chatId,message);operations.push({kind:'send',messageId});return messageId;},
+      async edit(chatId,messageId,reply){const message=messages.find(m=>m.chatId===chatId&&m.messageId===messageId);if(!message)throw new DeliveryError('notEditable');message.reply=reply;touched.set(chatId,message);operations.push({kind:'edit',messageId});return messageId;},
+      async clear(chatId,messageId){const message=messages.find(m=>m.chatId===chatId&&m.messageId===messageId);if(message)message.reply={...message.reply,reply_markup:{inline_keyboard:[]}};operations.push({kind:'clear',messageId});},
+      async photo(...args){photos.push(args);return 10000+photos.length;},async answer(...args){acks.push(args);}
+    }};
   const state=async(userId:number)=>(await store.read(actorKey(deps.stateSecret,deps.botId,userId)))!.state;
-  const current=(chatId:number)=>messages.filter(m=>m.chatId===chatId).at(-1)!;
+  const current=(chatId:number)=>touched.get(chatId)!;
+  const panel=(chatId:number)=>{const s=JSON.parse(store.data.get(actorKey(deps.stateSecret,deps.botId,chatId))!);return messages.find(m=>m.chatId===chatId&&m.messageId===s.panelMessageId)!;};
   let sequence=1000;
   const text=(userId:number,text:string,language='en',replyTo?:number):ActorUpdate=>({updateId:++sequence,userId,chatId:userId,text,language,replyTo});
   const click=(userId:number,action:string,value=''):ActorUpdate=>{
-    const message=current(userId);const buttons=message.reply.reply_markup?.inline_keyboard?.flat()||[];
+    const message=panel(userId);const buttons=message.reply.reply_markup?.inline_keyboard?.flat()||[];
     const button=buttons.find(b=>typeof b.callback_data==='string'&&b.callback_data.endsWith(`:${action}:${value}`));
     if(!button)throw new Error('Missing button '+action+':'+value);
     return{updateId:++sequence,userId,chatId:userId,callback:{id:'cb'+sequence,data:String(button.callback_data),messageId:message.messageId}};
@@ -44,7 +52,7 @@ function fixture(){
     const update=text(userId,query,locale,current(userId).messageId);
     expect(await handleUpdate(update,deps)).toBe('ok');return update;
   };
-  return{store,messages,acks,deps,state,current,text,click,check,setNow:(value:number)=>now=value};
+  return{store,messages,acks,photos,operations,deps,state,current,panel,text,click,check,setNow:(value:number)=>now=value};
 }
 function seed(n:number,rail:PaymentRail,country:string,value:string,visible=true,paused=false){
   const id=normalizePaymentIdentifier(rail,value,country);
@@ -103,7 +111,7 @@ it('rejects stale/cross-chat buttons and requires replies to the current prompt'
   expect(f.messages).toHaveLength(count);expect(f.acks.length).toBeGreaterThan(0);
   await handleUpdate(f.text(43,'/start'),f.deps);await handleUpdate({...stale,userId:43,chatId:43,updateId:9999},f.deps);expect((await f.state(43)).phase).toBe('menu');
   await f.check(44,'qa@example.invalid');await handleUpdate(f.text(44,'/check'),f.deps);await handleUpdate(f.click(44,'rail','all'),f.deps);await handleUpdate(f.click(44,'country','all'),f.deps);
-  await handleUpdate(f.text(44,'qa@example.invalid'),f.deps);expect((await f.state(44)).phase).toBe('recipient');expect(f.current(44).reply.text).toContain(copy('en').reply);
+  await handleUpdate(f.text(44,'qa@example.invalid'),f.deps);expect((await f.state(44)).phase).toBe('recipient');expect(f.panel(44).reply.text).toContain(copy('en').reply);
 });
 it('only one worker sends a concurrently committed reply',async()=>{
   const f=fixture(),u=f.text(42,'/start');
@@ -114,7 +122,7 @@ it('only one worker sends a concurrently committed reply',async()=>{
 it('only one worker delivers an already queued reply after a restart',async()=>{
   const f=fixture(),u=f.text(42,'/start'),original=f.deps.transport.send;
   f.deps.transport.send=async()=>{throw new DeliveryError('retry');};
-  expect(await handleUpdate(u,f.deps)).toBe('retry');expect((await f.state(42)).pending!.status).toBe('queued');
+  expect(await handleUpdate(u,f.deps)).toBe('retry');expect((await f.state(42)).outbox!.actions.find(a=>a.role==='panel')!.status).toBe('queued');
   f.deps.transport.send=original;
   await Promise.all([handleUpdate(u,{...f.deps}),handleUpdate(u,{...f.deps}),handleUpdate(u,{...f.deps})]);
   expect(f.messages).toHaveLength(1);expect((await f.state(42)).pending!.status).toBe('delivered');
@@ -146,8 +154,8 @@ it('does not acknowledge a newer update while settling an older queued reply',as
 it('an expired sender is fenced from overwriting a new state',async()=>{
   const f=fixture();let release:(id:number)=>void;const pending=new Promise<number>(r=>release=r);f.deps.transport.send=()=>pending;
   const u=f.text(42,'/start');const first=handleUpdate(u,f.deps);
-  for(let n=0;n<10;n++){await Promise.resolve();if((await f.store.read(actorKey(f.deps.stateSecret,f.deps.botId,42)))?.state.pending?.status==='sending')break;}
-  const before=await f.state(42);f.setNow(before.pending!.at+25000);
+  for(let n=0;n<30;n++){await Promise.resolve();if((await f.store.read(actorKey(f.deps.stateSecret,f.deps.botId,42)))?.state.outbox?.actions.some(a=>a.role==='panel'&&a.status==='sending'))break;}
+  const before=await f.state(42);f.setNow(before.outbox!.actions.find(a=>a.role==='panel')!.at+25000);
   await handleUpdate(u,f.deps);expect((await f.state(42)).pending!.status).toBe('uncertain');
   release!(777);await first;expect((await f.state(42)).pending!.status).toBe('uncertain');
 });
@@ -155,4 +163,111 @@ it('state read/write failure sends nothing, and raw actor/query is absent from s
   const f=fixture();f.deps.store.read=async()=>{throw new Error('store unavailable');};
   await expect(handleUpdate(f.text(42,'/start'),f.deps)).rejects.toThrow();expect(f.messages).toHaveLength(0);
   expect(actorKey(f.deps.stateSecret,f.deps.botId,42)).toMatch(/^lh:telegram:v1:1234567890:[a-f0-9]{64}$/);
+});
+
+it.each(LOCALES)('%s: Back/Home work at every step, preserve filters and close stale input prompts',async locale=>{
+  const f=fixture(),user=42,c=chatCopy[locale];
+  await handleUpdate(f.text(user,'/start',locale),f.deps);
+  const menuId=f.panel(user).messageId;
+  expect(f.current(user).reply.text).toContain(c.welcome);
+  await handleUpdate(f.click(user,'check'),f.deps);
+  expect(f.panel(user).messageId).toBe(menuId);expect(f.panel(user).reply.text).toBe(c.method);
+  await handleUpdate(f.click(user,'rail','phone'),f.deps);
+  expect(f.panel(user).reply.text).toContain(c.country);
+  await handleUpdate(f.click(user,'custom'),f.deps);
+  const oldPrompt=f.current(user).messageId;
+  expect(f.current(user).reply.text).toBe(c.codeInput);
+  expect(f.current(user).reply.reply_markup?.force_reply).toBe(true);
+  expect(f.current(user).reply.reply_markup?.inline_keyboard).toBeUndefined();
+  await handleUpdate(f.click(user,'back'),f.deps);
+  expect((await f.state(user)).phase).toBe('country');
+  expect(f.messages.find(m=>m.messageId===oldPrompt)!.reply.text).toBe(c.closed);
+  await handleUpdate(f.click(user,'country','US'),f.deps);
+  const prompt=f.current(user).messageId;
+  expect(f.current(user).reply.text).toBe(c.recipientInput);
+  expect(f.panel(user).reply.text).toContain(c.recipient);
+  await handleUpdate(f.click(user,'back'),f.deps);
+  expect((await f.state(user)).rail).toBe('phone');expect((await f.state(user)).country).toBe('US');
+  await handleUpdate(f.click(user,'back'),f.deps);expect((await f.state(user)).phase).toBe('method');
+  await handleUpdate(f.click(user,'back'),f.deps);expect((await f.state(user)).phase).toBe('menu');
+  await handleUpdate(f.click(user,'check'),f.deps);await handleUpdate(f.click(user,'rail','email'),f.deps);
+  await handleUpdate(f.click(user,'country','all'),f.deps);
+  const search=vi.fn(async()=>[]);f.deps.search=search;
+  await handleUpdate(f.text(user,'stale@example.invalid',locale,prompt),f.deps);
+  expect(search).not.toHaveBeenCalled();expect(f.current(user).messageId).not.toBe(prompt);
+  await handleUpdate(f.click(user,'home'),f.deps);expect((await f.state(user)).phase).toBe('menu');
+  expect((await f.state(user)).promptMessageId).toBeUndefined();
+  await handleUpdate(f.click(user,'language'),f.deps);await handleUpdate(f.click(user,'back'),f.deps);
+  await handleUpdate(f.click(user,'about'),f.deps);expect(f.panel(user).reply.text).toContain(copy(locale).privacy);
+  await handleUpdate(f.click(user,'home'),f.deps);expect(f.panel(user).reply.text).toContain(c.welcome);
+  expect(f.photos).toHaveLength(1);
+  for(const message of f.messages){for(const b of message.reply.reply_markup?.inline_keyboard?.flat()||[])if(b.callback_data)expect(Buffer.byteLength(String(b.callback_data))).toBeLessThanOrEqual(64);}
+});
+it('result is below the submitted answer, Back opens a fresh question without repeating the search',async()=>{
+  const f=fixture();f.deps.search=vi.fn(async()=>[]);
+  await f.check(42,'query@example.invalid','email','OTHER');
+  const result=f.panel(42).messageId;expect(f.current(42).messageId).toBe(result);
+  expect(f.messages.filter(m=>m.reply.reply_markup?.inline_keyboard?.length)).toHaveLength(1);
+  await handleUpdate(f.click(42,'back'),f.deps);
+  expect((await f.state(42)).phase).toBe('recipient');expect((await f.state(42)).country).toBe('OTHER');
+  expect(f.panel(42).messageId).toBe(result);expect(f.current(42).messageId).toBeGreaterThan(result);
+  expect(f.deps.search).toHaveBeenCalledTimes(1);
+  await handleUpdate(f.click(42,'home'),f.deps);expect(f.deps.search).toHaveBeenCalledTimes(1);
+});
+it('a logo timeout is optional, does not suppress the menu and is not automatically retried',async()=>{
+  const f=fixture(),photo=vi.fn(async()=>{throw new DeliveryError('uncertain');});f.deps.transport.photo=photo;
+  const u=f.text(42,'/start');expect(await handleUpdate(u,f.deps)).toBe('ok');
+  expect(f.panel(42).reply.text).toContain('LedgerHound');
+  await handleUpdate(u,f.deps);await handleUpdate(f.text(42,'/start'),f.deps);expect(photo).toHaveBeenCalledTimes(1);
+});
+it('only a definitive uneditable response permits a frozen panel to fall back to send',async()=>{
+  const f=fixture();await handleUpdate(f.text(42,'/start'),f.deps);const previous=f.panel(42).messageId;
+  f.deps.transport.edit=vi.fn(async()=>{throw new DeliveryError('notEditable');});
+  await handleUpdate(f.click(42,'check'),f.deps);
+  expect(f.panel(42).messageId).not.toBe(previous);expect(f.panel(42).reply.text).toBe(chatCopy.en.method);
+  expect((await f.state(42)).pending!.status).toBe('delivered');
+});
+it('unknown edit invalidates its target; a late edit cannot overwrite a recovered menu',async()=>{
+  const f=fixture();await handleUpdate(f.text(42,'/start'),f.deps);
+  const oldPanel=f.panel(42).messageId,edit=f.deps.transport.edit;
+  let finish!:()=>void;const held=new Promise<void>(r=>finish=r);
+  f.deps.transport.edit=async(...args)=>{await held;return edit(...args);};
+  const u=f.click(42,'check'),first=handleUpdate(u,f.deps);
+  for(let n=0;n<30;n++){await Promise.resolve();if((await f.state(42)).outbox!.actions.some(a=>a.status==='sending'))break;}
+  const at=(await f.state(42)).outbox!.actions.find(a=>a.status==='sending')!.at;f.setNow(at+25000);
+  expect(await handleUpdate(u,f.deps)).toBe('ok');
+  expect((await f.state(42)).pending!.status).toBe('uncertain');expect((await f.state(42)).panelMessageId).toBeUndefined();
+  await handleUpdate(f.text(42,'/start'),f.deps);const newPanel=f.panel(42).messageId;expect(newPanel).not.toBe(oldPanel);
+  finish();await first;
+  expect(f.panel(42).messageId).toBe(newPanel);expect(f.panel(42).reply.text).toContain(chatCopy.en.welcome);
+  expect((await f.state(42)).pending!.status).toBe('delivered');
+});
+it('a lost input delivery is never resent; navigation recovers with a new prompt',async()=>{
+  const f=fixture();await handleUpdate(f.text(42,'/start'),f.deps);await handleUpdate(f.click(42,'check'),f.deps);await handleUpdate(f.click(42,'rail','email'),f.deps);
+  const original=f.deps.transport.send;const send=vi.fn(async()=>{throw new DeliveryError('uncertain');});f.deps.transport.send=send;
+  const u=f.click(42,'country','all');await handleUpdate(u,f.deps);await handleUpdate(u,f.deps);
+  expect(send).toHaveBeenCalledTimes(1);expect((await f.state(42)).promptMessageId).toBeUndefined();
+  f.deps.transport.send=original;await handleUpdate(f.click(42,'back'),f.deps);await handleUpdate(f.click(42,'country','all'),f.deps);
+  expect((await f.state(42)).promptMessageId).toBeGreaterThan(0);
+});
+it('restarts after a lost completion CAS without duplicating any known or ambiguous action',async()=>{
+  const f=fixture(),cas=f.store.cas.bind(f.store);let lose=true;
+  f.store.cas=async(...args)=>{const result=await cas(...args);if(lose&&args[2].outbox?.actions.some(a=>a.role==='panel'&&a.status==='done')){lose=false;throw new Error('CAS response lost');}return result;};
+  const u=f.text(42,'/start');await expect(handleUpdate(u,f.deps)).rejects.toThrow('CAS response lost');
+  await handleUpdate(u,{...f.deps});expect(f.messages).toHaveLength(1);expect(f.photos).toHaveLength(1);
+});
+it('resumes a legacy queued reply, then accepts its existing inline button after upgrade',async()=>{
+  const f=fixture(),u=f.text(42,'/start'),s=initial('en',f.deps.now());s.lastUpdateId=u.updateId;
+  s.pending={updateId:u.updateId,status:'queued',reply:{text:'Legacy menu',reply_markup:{inline_keyboard:[[{text:'Check',callback_data:`lh:${s.nonce}:0:check:`}]]}},at:f.deps.now(),attempts:0};
+  const key=actorKey(f.deps.stateSecret,f.deps.botId,42);f.store.data.set(key,JSON.stringify(s));
+  await handleUpdate(u,f.deps);const legacy=(await f.state(42)).promptMessageId!;
+  await handleUpdate({updateId:u.updateId+1,userId:42,chatId:42,callback:{id:'legacy',messageId:legacy,data:`lh:${s.nonce}:0:check:`}},f.deps);
+  expect((await f.state(42)).phase).toBe('method');expect(f.panel(42).reply.text).toBe(chatCopy.en.method);
+  expect(f.panel(42).messageId).not.toBe(legacy);expect(f.photos).toHaveLength(1);
+});
+it('re-upgrade ignores an outbox inherited unchanged by the rollback release',async()=>{
+  const f=fixture();await handleUpdate(f.text(42,'/start'),f.deps);const key=actorKey(f.deps.stateSecret,f.deps.botId,42),s=await f.state(42);
+  const oldUpdate=s.lastUpdateId;s.lastUpdateId++;s.pending={...s.pending!,updateId:s.lastUpdateId,status:'delivered'};s.promptMessageId=1234;
+  f.store.data.set(key,JSON.stringify(s));const read=await f.store.read(key);
+  expect(read!.state.outbox).toBeUndefined();expect(read!.state.panelMessageId).toBeUndefined();expect(read!.raw).toContain(`"updateId":${oldUpdate}`);
 });
