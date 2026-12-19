@@ -14,6 +14,7 @@ import {
   type StoredJob,
 } from '@/lib/webhook-jobs';
 import { ManualReviewError } from '@/lib/purchase-snapshot';
+import { FrozenEmailTransportError } from '@/lib/idempotent-email';
 import { readOrderHealth, type OrderHealth } from '@/lib/order-health';
 import logger from '@/lib/logger';
 
@@ -42,7 +43,7 @@ export async function runJob(acquired: StoredJob, opts: { resumed: boolean }): P
     return outcome;
   } catch (err) {
     const reason = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
-    if (err instanceof ManualReviewError) {
+    if (err instanceof ManualReviewError || err instanceof FrozenEmailTransportError) {
       try {
         await moveToManualReview(job, reason);
         logger.error({ eventId: job.eventId, code: err.code }, '[webhook-jobs] Order needs manual review (webhook-jobs/manual-review/)');

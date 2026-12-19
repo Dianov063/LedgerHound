@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetS3, s3Faults, s3Store } from '../api/helpers/aws-s3-mock';
-import { resetResend, sentEmails } from '../api/helpers/resend-mock';
+import { resetMailHub, sentEmails } from '../api/helpers/mailhub-mock';
 import { deliverReport } from '@/lib/report-delivery';
 vi.mock('@aws-sdk/client-s3', () => import('../api/helpers/aws-s3-mock'));
-vi.mock('resend', () => import('../api/helpers/resend-mock'));
+vi.mock('@/lib/idempotent-email', async original => {const actual=await original<typeof import('@/lib/idempotent-email')>();const helper=await import('../api/helpers/mailhub-mock');return helper.mockMailHubModule(actual);});
 vi.mock('@/lib/logger', () => ({ default: { info() {}, warn() {}, error() {} } }));
 vi.mock('@aws-sdk/s3-request-presigner', () => ({ getSignedUrl: async () => 'https://signed.example/report' }));
-beforeEach(() => { resetS3(); resetResend(); });
+beforeEach(() => { resetS3(); resetMailHub(); });
 describe('review regression', () => {
   it('preserves the PDF already emailed when retrying after a log failure', async () => {
     let failed = false;

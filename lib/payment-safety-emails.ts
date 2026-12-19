@@ -5,7 +5,7 @@ const SITE_URL = 'https://www.ledgerhound.vip';
 const ADMIN_EMAIL = 'contact@ledgerhound.vip';
 
 function fromAddress() {
-  return process.env.RESEND_FROM_EMAIL || 'LedgerHound <noreply@ledgerhound.vip>';
+  return process.env.EMAIL_FROM || 'LedgerHound <noreply@ledgerhound.vip>';
 }
 
 function escapeHtml(value: string): string {

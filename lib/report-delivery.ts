@@ -1,9 +1,9 @@
 import { randomBytes } from 'crypto';
 import { S3Client, GetObjectCommand, PutObjectCommand } from '@aws-sdk/client-s3';
-import type { CreateEmailOptions } from 'resend';
+import type { EmailMessage } from '@/lib/email-message';
 import { getReportDownloadUrl } from './s3-storage';
 import { buildReportEmail } from './sendReport';
-import { getEmailTransport, sendEmailOnce, type EmailTransport } from './idempotent-email';
+import { getEmailTransport, frozenEmailTransport, sendEmailOnce, type EmailTransport } from './idempotent-email';
 import { logReport } from './reports-log';
 import logger from './logger';
 
@@ -84,7 +84,7 @@ export interface FrozenReport {
   downloadUrl: string;
   frozenAt: string;
   email: null | {
-    payload: Omit<CreateEmailOptions, 'attachments'>;
+    payload: Omit<EmailMessage, 'attachments'>;
     attachments: FrozenAttachment[];
     idempotencyKey?: string;
     /** Missing only on reports frozen before selectable transports existed. */
@@ -221,6 +221,7 @@ export async function deliverFrozenReport(frozen: FrozenReport): Promise<{ downl
   let emailed = false;
   let emailComplete = false;
   if (frozen.email) {
+    const transport=frozenEmailTransport(frozen.email.transport);
     try {
       const { bytes } = await readPdf(frozen.pdfKey);
       const attachments = frozen.email.attachments.map((a) => ('pdf' in a
@@ -231,10 +232,10 @@ export async function deliverFrozenReport(frozen: FrozenReport): Promise<{ downl
             contentType: a.contentType || (a.filename.toLowerCase().endsWith('.md') ? 'text/markdown' : undefined),
           }));
       const result = await sendEmailOnce(
-        { ...frozen.email.payload, attachments } as CreateEmailOptions,
+        { ...frozen.email.payload, attachments } as EmailMessage,
         frozen.email.idempotencyKey,
         {
-          transport: frozen.email.transport ?? 'resend',
+          transport,
           requiredLink: frozen.downloadUrl,
         },
       );

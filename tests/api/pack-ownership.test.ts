@@ -6,12 +6,12 @@
  */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getJson, putJson, resetS3, s3Faults, s3Store } from './helpers/aws-s3-mock';
-import { resetResend, sentEmails } from './helpers/resend-mock';
+import { resetMailHub, sentEmails } from './helpers/mailhub-mock';
 import { generateEmergencyPack } from '@/lib/generateEmergencyPack';
 import { packManifestKey, packOwnerKey, type PackManifest } from '@/lib/legal-packs/manifest';
 
 vi.mock('@aws-sdk/client-s3', () => import('./helpers/aws-s3-mock'));
-vi.mock('resend', () => import('./helpers/resend-mock'));
+vi.mock('@/lib/idempotent-email', async original => {const actual=await original<typeof import('@/lib/idempotent-email')>();const helper=await import('./helpers/mailhub-mock');return helper.mockMailHubModule(actual);});
 vi.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: async (_c: unknown, cmd: { input: { Key: string } }) => `https://signed.example/${cmd.input.Key}`,
 }));
@@ -32,9 +32,9 @@ const docsOf = (m: PackManifest) => m.documents.map((d) => s3Store.get(d.key)!.b
 
 beforeEach(() => {
   resetS3();
-  resetResend();
-  process.env.EMAIL_TRANSPORT = 'resend';
-  process.env.RESEND_API_KEY = 're_test';
+  resetMailHub();
+  process.env.EMAIL_TRANSPORT = 'mailhub';
+  process.env.MAILHUB_API_KEY = 'mh_test';
   for (const k of ['AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_S3_BUCKET']) process.env[k] = 'test';
 });
 

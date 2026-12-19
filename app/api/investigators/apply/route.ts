@@ -145,7 +145,7 @@ export async function POST(req: NextRequest) {
 
       // 1. Notification to LedgerHound team
       await sendEmail({
-        from: process.env.RESEND_FROM_EMAIL || 'LedgerHound <noreply@ledgerhound.vip>',
+        from: process.env.EMAIL_FROM || 'LedgerHound <noreply@ledgerhound.vip>',
         to: 'contact@ledgerhound.vip',
         replyTo: body.email,
         subject: `[Investigator Network] New application: ${body.name}`,
@@ -173,7 +173,7 @@ export async function POST(req: NextRequest) {
 
       // 2. Confirmation to applicant
       await sendEmail({
-        from: process.env.RESEND_FROM_EMAIL || 'LedgerHound <noreply@ledgerhound.vip>',
+        from: process.env.EMAIL_FROM || 'LedgerHound <noreply@ledgerhound.vip>',
         to: body.email,
         subject: 'Your application has been received — LedgerHound Network',
         html: `<div style="font-family: -apple-system, sans-serif; max-width: 600px; padding: 20px;">

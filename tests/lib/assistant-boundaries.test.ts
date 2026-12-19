@@ -19,7 +19,7 @@ it('has the same nonempty translated keys in all six languages',()=>{const keys=
 it('has no server database, Node, AWS, secrets or assistant analytics in the browser import graph',()=>{
   const seen=new Set<string>();
   function scan(file:string){if(seen.has(file))return;seen.add(file);const text=fs.readFileSync(file,'utf8');
-    expect(text,file).not.toMatch(/process\.env\.(?:AWS|STRIPE|RESEND)|(?:gtag|dataLayer|sendBeacon)\s*[.(]/);
+    expect(text,file).not.toMatch(/process\.env\.(?:AWS|STRIPE|MAILHUB)|(?:gtag|dataLayer|sendBeacon)\s*[.(]/);
     const ast=ts.createSourceFile(file,text,ts.ScriptTarget.Latest,true);
     for(const node of ast.statements){if(!ts.isImportDeclaration(node)||!ts.isStringLiteral(node.moduleSpecifier)||node.importClause?.isTypeOnly)continue;const spec=node.moduleSpecifier.text;
       expect(spec,file).not.toMatch(/^@aws-sdk\/|^(?:node:)?crypto$|non-crypto-scam-db|^@upstash\//);

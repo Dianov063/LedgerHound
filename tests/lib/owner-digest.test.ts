@@ -97,7 +97,7 @@ describe('configuration', () => {
     expect(() => digestConfigFromEnv({ OWNER_DIGEST_ENABLED: 'true', OWNER_DIGEST_TO: 'not-an-address' })).toThrow();
   });
   it('reads a recipient list and the sender', () => {
-    expect(digestConfigFromEnv({ OWNER_DIGEST_ENABLED: 'true', OWNER_DIGEST_TO: 'owner@qa.invalid, second@qa.invalid', RESEND_FROM_EMAIL: 'LH <noreply@qa.invalid>' }))
+    expect(digestConfigFromEnv({ OWNER_DIGEST_ENABLED: 'true', OWNER_DIGEST_TO: 'owner@qa.invalid, second@qa.invalid', EMAIL_FROM: 'LH <noreply@qa.invalid>' }))
       .toEqual({ enabled: true, to: ['owner@qa.invalid', 'second@qa.invalid'], from: 'LH <noreply@qa.invalid>', timeZone: NY });
     expect(digestConfigFromEnv({ OWNER_DIGEST_ENABLED: 'TRUE', OWNER_DIGEST_TO: 'owner@qa.invalid', OWNER_DIGEST_FROM: 'Digest <d@qa.invalid>' }).from).toBe('Digest <d@qa.invalid>');
   });

@@ -9,7 +9,7 @@
  * in-memory S3-compatible store on 127.0.0.1 (fake-s3.mjs) created empty for this run.
  * Safety, checked here before anything starts: no .env file the dev server would load; the
  * server gets a whitelisted environment with synthetic credentials only (no Stripe, Upstash,
- * Resend, MailHub); every Node process of the server is preloaded with loopback-guard.cjs,
+ * MailHub); every Node process of the server is preloaded with loopback-guard.cjs,
  * which refuses non-loopback connections and DNS lookups and logs the attempt.
  * Output: qa-output/scam-db-mass/<run>/ (manifest, reconciliation report before cleanup,
  * final report, server and guard logs). Cleanup of this run's bucket always runs.
@@ -35,7 +35,7 @@ mkdirSync(OUT, { recursive: true });
 const t0 = Date.now();
 const log = (...a) => console.log(`[${((Date.now() - t0) / 1000).toFixed(1)}s]`, ...a);
 
-/* ── 1. safety checks ── */
+/* â”€â”€ 1. safety checks â”€â”€ */
 const ENV_FILES = ['.env', '.env.local', '.env.development', '.env.development.local', '.env.production', '.env.production.local', '.env.test', '.env.test.local'];
 const presentEnvFiles = ENV_FILES.filter((f) => existsSync(join(ROOT, f)));
 if (presentEnvFiles.length) throw new Error(`refusing to run: ${presentEnvFiles.join(', ')} would be loaded by the dev server`);
@@ -142,7 +142,7 @@ async function main() {
     const unauth = await http('GET', '/api/scam-database/admin');
     check('admin API refuses a request without the admin key', unauth.status === 401, { status: unauth.status });
 
-    /* ── 2. submission through POST /api/scam-database/report ── */
+    /* â”€â”€ 2. submission through POST /api/scam-database/report â”€â”€ */
     const tSubmit = Date.now();
     const ids = new Map(); // seq -> reportId
     const submitFailures = [];
@@ -201,7 +201,7 @@ async function main() {
     check('admin list holds all 1200 reports, pending, with the submitted fields', adminList1.status === 200 && stored1.size === manifest.total && fieldMismatch.length === 0,
       { status: adminList1.status, stored: stored1.size, mismatches: fieldMismatch.slice(0, 10), mismatchCount: fieldMismatch.length });
 
-    /* ── 3. moderation through the admin API ── */
+    /* â”€â”€ 3. moderation through the admin API â”€â”€ */
     const tMod = Date.now();
     const modFailures = [];
     await pool(manifest.complaints.filter((c) => c.decision !== 'pending' && ids.has(c.seq)), CONCURRENCY, async (c) => {
@@ -211,7 +211,7 @@ async function main() {
     report.timings.moderateSeconds = Math.round((Date.now() - tMod) / 1000);
     check('all 1100 moderation calls answered 200', modFailures.length === 0, { failures: modFailures.slice(0, 10), count: modFailures.length });
 
-    /* ── 4. reconciliation ── */
+    /* â”€â”€ 4. reconciliation â”€â”€ */
     const adminList2 = await http('GET', '/api/scam-database/admin', { admin: true });
     const stored2 = new Map((adminList2.json?.reports || []).map((r) => [r.id, r]));
     const statusCount = { verified: 0, rejected: 0, pending: 0 };
@@ -366,7 +366,7 @@ async function main() {
     writeFileSync(join(OUT, 'reconciliation-before-cleanup.json'), JSON.stringify(report, null, 2));
     log(`reconciliation saved: ${report.checks.filter((c) => c.ok).length}/${report.checks.length} checks passed`);
 
-    /* ── 5. cleanup of this run ── */
+    /* â”€â”€ 5. cleanup of this run â”€â”€ */
     report.cleanupMain = await cleanup('main');
     mainCleaned = true;
     await new Promise((r) => setTimeout(r, 31_000)); // the public index is cached up to 30 s per process
@@ -375,7 +375,7 @@ async function main() {
     check('after cleanup: no objects left and public counters are zero', report.cleanupMain.remaining === 0 && zero.json?.totalReports === 0 && zero.json?.totalPlatforms === 0 && zero.json?.totalLoss === 0,
       { cleanup: report.cleanupMain, stats: zero.json });
 
-    /* ── 6. concurrency and rate-limit checks (separate, after the main cleanup) ── */
+    /* â”€â”€ 6. concurrency and rate-limit checks (separate, after the main cleanup) â”€â”€ */
     const mk = (name, i) => ({ payload: { platformName: name, platformType: 'ponzi', platformUrl: 'https://qa-parallel.invalid', network: 'eth', lossAmount: 100,
       description: `[QA-PAR ${i}] Parallel write check: the same platform receives several complaints at the same moment from different applicants.`, reporterEmail: `parallel-${i}@qa-mail.invalid` } });
     const par = {};

@@ -2,7 +2,7 @@ import React from 'react';
 import { renderToBuffer } from '@react-pdf/renderer';
 import { S3Client, PutObjectCommand, GetObjectCommand } from '@aws-sdk/client-s3';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
-import { getEmailTransport, sendEmailOnce } from '@/lib/idempotent-email';
+import { getEmailTransport, frozenEmailTransport, sendEmailOnce } from '@/lib/idempotent-email';
 import { claimPackOwner, readPackManifest, writePackManifestOnce, type PackManifest } from '@/lib/legal-packs/manifest';
 import { getResearch } from '@/lib/legal-packs/s3';
 import { ManualReviewError } from '@/lib/purchase-snapshot';
@@ -131,7 +131,7 @@ function assertSamePayment(manifest: PackManifest, paymentId?: string): void {
 
 async function sendPackEmail(manifest: PackManifest, idempotencyKey?: string): Promise<void> {
   const sent = await sendEmailOnce(manifest.email, idempotencyKey, {
-    transport: manifest.emailTransport ?? 'resend',
+    transport: frozenEmailTransport(manifest.emailTransport),
   });
   logger.info({ caseId: manifest.caseId, result: sent }, '[generateEmergencyPack] Email processing complete');
 }
@@ -390,7 +390,7 @@ export async function generateEmergencyPack(input: GeneratePackInput): Promise<G
       .join('\n');
 
     const packEmail = {
-      from: process.env.RESEND_FROM_EMAIL || 'LedgerHound <noreply@ledgerhound.vip>',
+      from: process.env.EMAIL_FROM || 'LedgerHound <noreply@ledgerhound.vip>',
       to: email,
       subject: `Your LedgerHound Legal Pack is Ready — Case ${caseId}`,
       html: `

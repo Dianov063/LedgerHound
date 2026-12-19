@@ -76,13 +76,19 @@ it.each([undefined,'repeat'])('refuses missing/cycling payment continuation toke
   vi.spyOn(S3Client.prototype,'send').mockResolvedValue({Contents:[],IsTruncated:true,NextContinuationToken:token});
   await expect(listAllNonCryptoReportsStrict()).rejects.toThrow('pagination');
 });
-it('pending legacy frozen email is retried byte-for-byte, not rebuilt with new sources or settings',async()=>{
+it('a known MailHub frozen legacy-content email is retried byte-for-byte, not rebuilt with new sources or settings',async()=>{
   const email={from:'old@example.invalid',to:['frozen@example.invalid'],subject:'Frozen crypto-only subject',html:'old HTML',text:'old text'};
-  putJson(key,{day:'2026-12-14',state:'pending',email,idempotencyKey:'owner-digest:2026-12-14:old',
+  putJson(key,{transport:'mailhub',day:'2026-12-14',state:'pending',email,idempotencyKey:'owner-digest:2026-12-14:old',
     digest:{total:7},builtAt:'2026-12-15T14:00:00Z'});
   seedPayment();s3Faults.push(c=>c==='ListObjectsV2Command'?new Error('must not list for frozen retry'):null);
   expect((await GET(req())).status).toBe(200);
   expect(send.mock.calls[0]).toEqual([email,'owner-digest:2026-12-14:old']);
+});
+it.each([undefined,'retired-provider'])('does not reroute pending digest with unconfirmed transport %s',async transport=>{
+  putJson(key,{transport,day:'2026-12-14',state:'pending',email:{from:'old@example.invalid',to:['frozen@example.invalid'],subject:'Frozen'},idempotencyKey:'original-key',digest:{total:7}});
+  const original=getJson(key);
+  expect((await GET(req())).status).toBe(503);
+  expect(send).not.toHaveBeenCalled();expect(getJson(key)).toEqual(original);
 });
 it('delivered legacy record stays delivered without rebuilding or sending',async()=>{
   putJson(key,{day:'2026-12-14',state:'delivered',digest:{total:0},result:'sent'});

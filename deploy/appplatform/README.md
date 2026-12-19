@@ -1,5 +1,10 @@
 # LedgerHound on AppPlatform (40.160.88.230)
 
+Current hosting is VPS-only. Vercel is disconnected and is not a build, release
+or rollback dependency. The initial cutover/DNS instructions below are historical;
+use the accepted VPS-only release package and current project state for deployment.
+MailHub-only email migration is documented in [mailhub-only.md](../../docs/mailhub-only.md).
+
 Target: move `www.ledgerhound.vip` from Vercel to the AppPlatform production host
 (`deploy@40.160.88.230`, OVH) as two containers on the existing shared Caddy:
 
@@ -10,7 +15,7 @@ Target: move `www.ledgerhound.vip` from Vercel to the AppPlatform production hos
 
 Nothing else on the host changes except one additive Caddy site block.
 External services stay external: AWS S3 (eu-central-1, KMS), Stripe, the
-selected email transport (Resend or MailHub),
+MailHub email transport,
 Upstash, Cloudflare Turnstile, blockchain APIs, DeepSeek/Tavily, GitHub, GA4.
 This moves hosting only; it is not "fully self-hosted".
 
@@ -41,7 +46,7 @@ the same S3 state.
   secrets/cron.env        root:root 0600, CRON_SECRET only
 ```
 
-Secrets come from Vercel → Settings → Environment Variables (Production), copied
+Secrets come from Vercel â†’ Settings â†’ Environment Variables (Production), copied
 by name per `ledgerhound.env.example`. Never copy `VERCEL_*`, `TURBO_*`, `NX_*`
 or `VERCEL_OIDC_TOKEN`. Never print or commit the files.
 
@@ -49,33 +54,41 @@ Until LedgerHound is first deployed on OVH, its production MailHub key is staged
 outside the application tree at `/opt/mailhub/secrets/ledgerhound-prod.key`
 (`root:root`, `0600`). During the first deployment, copy that value into
 `/opt/ledgerhound/secrets/ledgerhound.env` as `MAILHUB_API_KEY` without printing
-it, preserve `EMAIL_TRANSPORT=resend`, and verify the new file is `root:root`
+it, select `EMAIL_TRANSPORT=mailhub`, and verify the new file is `root:root`
 `0600`. Remove the staged copy only after the deployed backend can authenticate
 to MailHub and the application secret file has been backed up through the normal
 server-secret procedure.
 
-### Email transport
+### Email transport — MailHub only
 
-`EMAIL_TRANSPORT` is `resend` by default, so deploying this code does not
-switch delivery providers. Supported values are `resend`, `mailhub`, and
-`log`; `log` is development/test-only and makes production health fail.
-MailHub uses `MAILHUB_API_URL`, `MAILHUB_API_KEY`, and
-`MAILHUB_TIMEOUT_MS`; the key remains server-only in `ledgerhound.env`.
+`EMAIL_TRANSPORT=mailhub` is the default and the only real delivery path. `log`
+is development/test-only and fails production readiness. Configure
+`MAILHUB_API_URL`, `MAILHUB_API_KEY`, `MAILHUB_TIMEOUT_MS` and provider-independent
+`EMAIL_FROM`; secrets remain root-owned mode0600. No provider SDK or fallback
+is installed. The application owns the rendered content; MailHub owns routing.
 
-There is no automatic MailHub-to-Resend fallback. A timeout can happen after
-MailHub accepted a message, so a fallback could create a duplicate. Reports
-and Emergency Packs freeze the selected transport with their payload; later
-retries keep using that provider even if the environment setting changes.
-Legacy frozen records without a transport use Resend. A MailHub 409 for an
-existing idempotency key is terminal (`already-sent`). If attachments exceed
-MailHub's 10 MiB limit, report emails omit them only when the exact stored
-download URL is still present; otherwise the send is rejected.
+Before activating this migration, verify the application's MailHub key/domain
+with the approved sandbox/Test Sink path and one separately approved real email.
+The old image may still use a retired transport in its existing environment:
+prepare the env transaction and rollback first, then switch the image/config
+together. Never remove an active secret from a running old release early.
 
-Rollback to Resend changes only `EMAIL_TRANSPORT`. Keep `MAILHUB_API_KEY`
-available for at least 23 hours after the switch: reports and Emergency Packs
-that were frozen on MailHub remain pinned to MailHub for their remaining retry
-window. Removing the key early would turn those safe retries into permanent
-delivery failures.
+New reports and packs freeze `mailhub` with the exact recipient, body and key.
+Pending legacy records with missing/unsupported transport fail closed and require
+manual reconciliation; they are never rerouted to another provider. Such orders
+park in manual-review. New digests also record `mailhub`; already-delivered legacy
+digest records remain skipped, while ambiguous pending records are not resent.
+Do not edit a frozen record or generate a new key to force a retry.
+
+MailHub409 remains the established `already-sent` result for frozen transactional
+messages; a suppression is not acceptance. MCP sign-in codes treat a conflict as
+unconfirmed, retaining their durable send fence. API acceptance is not MX delivery
+or Inbox placement. The timeout covers response headers and body, errors omit
+provider reply details, and no automatic provider switch is possible.
+
+Large report attachments are omitted only when the exact stored download URL is
+still present. Keep MailHub credentials through a rollback: the previous image
+supports MailHub and frozen records must stay on the same provider.
 
 ## Build and start a release
 
@@ -116,7 +129,7 @@ network or with an HTTP-only temporary block.
 
 Behind Caddy the standalone server builds `req.url` from its bind address
 (`HOSTNAME=0.0.0.0`), not from the Host header, so a URL taken from the request
-would be `https://0.0.0.0:3000/…`. Every absolute address that leaves the server
+would be `https://0.0.0.0:3000/â€¦`. Every absolute address that leaves the server
 goes through `lib/public-origin.ts`: Stripe success/cancel URLs, the email
 verification redirects and the transaction lookup in `scam-database/report`.
 
@@ -141,12 +154,12 @@ curl -si --resolve www.ledgerhound.vip:443:40.160.88.230 \
 
 ## Before DNS: shadow checks
 
-- `sudo docker exec appplatform_prod-caddy-1 wget -qO- http://ledgerhound-web:3000/api/health` → `{"status":"ok",…}`
+- `sudo docker exec appplatform_prod-caddy-1 wget -qO- http://ledgerhound-web:3000/api/health` â†’ `{"status":"ok",â€¦}`
 - The redirect above stays on `https://www.ledgerhound.vip`, and the `success_url`
   and `cancel_url` of a test-mode Checkout Session of each product do too
 - All locales, `/emergency`, `/payment-scam-report`, `/scam-database`, `/sitemap.xml`
-- `POST /api/emergency/generate-pack` and `POST /api/blog-agent` without key → 401
-- `GET /api/emergency/status?case_id=…` without a paid session → 403
+- `POST /api/emergency/generate-pack` and `POST /api/blog-agent` without key â†’ 401
+- `GET /api/emergency/status?case_id=â€¦` without a paid session â†’ 403
 - One Stripe **test-mode** checkout through a test webhook endpoint pointing at
   the origin; confirm the report arrives and survives `docker restart ledgerhound-web`
 - `docker logs ledgerhound-cron` shows the three jobs scheduled
@@ -204,7 +217,7 @@ exact email payload and the summary the pack uses); pack documents are
 write-once and the pack email is frozen in `legal-packs/cases/<caseId>/manifest.json`,
 written after every document is stored. A retry re-sends the identical frozen
 email under the same provider-independent idempotency key. The shortest
-supported retention is Resend's 24 h window, so jobs expire after 23 h into
+automatic retry horizon remains conservatively bounded, so jobs expire after 23 h into
 `webhook-jobs/failed/` instead of being retried later.
 
 `/api/emergency/status` reports `ready` only when the manifest exists (the

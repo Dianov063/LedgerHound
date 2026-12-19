@@ -1,14 +1,14 @@
-# LedgerHound — Crypto Forensics Website
+# LedgerHound â€” Crypto Forensics Website
 
 Next.js 14 + next-intl + Tailwind CSS
 
 ## Languages
-- 🇺🇸 English (default, no prefix: `/`)
-- 🇷🇺 Russian (`/ru`)
-- 🇪🇸 Spanish (`/es`)
-- 🇨🇳 Chinese (`/zh`)
-- 🇫🇷 French (`/fr`)
-- 🇸🇦 Arabic (`/ar`, RTL)
+- ðŸ‡ºðŸ‡¸ English (default, no prefix: `/`)
+- ðŸ‡·ðŸ‡º Russian (`/ru`)
+- ðŸ‡ªðŸ‡¸ Spanish (`/es`)
+- ðŸ‡¨ðŸ‡³ Chinese (`/zh`)
+- ðŸ‡«ðŸ‡· French (`/fr`)
+- ðŸ‡¸ðŸ‡¦ Arabic (`/ar`, RTL)
 
 ## Setup
 
@@ -23,13 +23,13 @@ Open http://localhost:3000
 ## Structure
 
 ```
-app/[locale]/page.tsx        — Homepage (all sections)
-app/[locale]/layout.tsx      — Root layout with RTL support
-components/Navbar.tsx        — Navigation + language switcher
-components/Footer.tsx        — Footer with links
-messages/*.json              — All translations (6 languages)
-middleware.ts                — Locale routing
-i18n.ts                     — i18n configuration
+app/[locale]/page.tsx        â€” Homepage (all sections)
+app/[locale]/layout.tsx      â€” Root layout with RTL support
+components/Navbar.tsx        â€” Navigation + language switcher
+components/Footer.tsx        â€” Footer with links
+messages/*.json              â€” All translations (6 languages)
+middleware.ts                â€” Locale routing
+i18n.ts                     â€” i18n configuration
 ```
 
 ## Pages to add next (via Claude Code)
@@ -66,7 +66,7 @@ NEXT_PUBLIC_SITE_URL=https://ledgerhound.com
 2. Replace `contact@ledgerhound.com` with real email
 3. Add real case studies to `app/[locale]/cases/page.tsx`
 4. Add real blog posts to `app/[locale]/blog/`
-5. Connect contact form to email service (Resend, SendGrid)
+5. Connect contact form to MailHub transactional email
 
 ## Tech Stack
 

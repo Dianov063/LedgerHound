@@ -19,7 +19,7 @@
  *   a suppressed recipient or the log-only transport record nothing, so the next run retries.
  */
 import { createHash } from 'crypto';
-import type { CreateEmailOptions } from 'resend';
+import type { EmailMessage } from '@/lib/email-message';
 import type { ScamReport, ScamType } from './scam-db';
 import type { SendResult } from './idempotent-email';
 import type { NonCryptoScamReport } from './non-crypto-scam-db';
@@ -239,7 +239,7 @@ const EMAIL = /^[^\s@<>,]+@[^\s@<>,]+\.[^\s@<>,]+$/;
 export function digestConfigFromEnv(env: Record<string, string | undefined> = process.env): DigestConfig {
   const enabled = env.OWNER_DIGEST_ENABLED?.trim().toLowerCase() === 'true';
   const to = (env.OWNER_DIGEST_TO || '').split(',').map((s) => s.trim()).filter(Boolean);
-  const from = env.OWNER_DIGEST_FROM?.trim() || env.RESEND_FROM_EMAIL?.trim() || 'LedgerHound <noreply@ledgerhound.vip>';
+  const from = env.OWNER_DIGEST_FROM?.trim() || env.EMAIL_FROM?.trim() || 'LedgerHound <noreply@ledgerhound.vip>';
   if (enabled && (to.length === 0 || to.some((a) => !EMAIL.test(a)))) {
     throw new Error('OWNER_DIGEST_ENABLED is true but OWNER_DIGEST_TO is missing or not a valid address list');
   }
@@ -251,11 +251,13 @@ export function digestConfigFromEnv(env: Record<string, string | undefined> = pr
    (scam-database/digests/owner-<day>.json, state 'pending'): sender, recipients, subject, html,
    text, the counts and the idempotency key. Every retry sends exactly that message to exactly those
    recipients with that key, so a provider idempotency check never sees a different payload under
-   the same key (Resend answers 409 to that; MailHub likewise) and "already accepted" can only refer
+   the same key (MailHub answers 409 to that) and "already accepted" can only refer
    to this very message. The key also carries a hash of the frozen message. The record becomes
    'delivered' only after the provider accepted it ('sent' or 'already-sent'). */
 export interface DigestEmail { from: string; to: string[]; subject: string; html: string; text: string }
 export interface DigestRecord {
+  /** Absent legacy pending records require manual transport reconciliation; delivered ones stay untouched. */
+  transport?: 'mailhub';
   day: string;
   state: 'pending' | 'delivered';
   idempotencyKey: string;
@@ -274,7 +276,7 @@ export interface DigestStore {
   createRecord(day: string, record: DigestRecord): Promise<boolean>;
   markDelivered(day: string, result: SendResult, deliveredAt: string): Promise<void>;
 }
-export type DigestSender = (payload: CreateEmailOptions, idempotencyKey: string) => Promise<SendResult>;
+export type DigestSender = (payload: EmailMessage, idempotencyKey: string) => Promise<SendResult>;
 
 export type DigestResult =
   | { status: 'disabled' }
@@ -307,7 +309,7 @@ export async function runOwnerDigest(opts: { now: Date; config: DigestConfig; st
     const digest = await readDigest();
     const rendered = renderDigestEmail(digest);
     const email: DigestEmail = { from: config.from, to: config.to, subject: rendered.subject, html: rendered.html, text: rendered.text };
-    const fresh: DigestRecord = { day: day.day, state: 'pending', idempotencyKey: digestIdempotencyKey(day.day, email), email, digest, builtAt: now.toISOString() };
+    const fresh: DigestRecord = { transport:'mailhub',day: day.day, state: 'pending', idempotencyKey: digestIdempotencyKey(day.day, email), email, digest, builtAt: now.toISOString() };
     // Frozen before the first attempt; if this write fails nothing is sent.
     record = (await store.createRecord(day.day, fresh)) ? fresh : await store.readRecord(day.day);
     if (!record) throw new Error('digest record could not be read back');
@@ -316,6 +318,7 @@ export async function runOwnerDigest(opts: { now: Date; config: DigestConfig; st
     return { status: 'already-sent', day: day.day, result: record.result, deliveredAt: record.deliveredAt, total: record.digest.total };
   }
 
+  if(record.transport!=='mailhub')throw new Error('Frozen digest transport is unknown or retired; manual reconciliation required');
   const result = await send(record.email, record.idempotencyKey);
   // Recorded as delivered only when the provider accepted this message. 'suppressed' (recipient
   // blocked) and 'logged' (no external delivery) are failures: nothing is recorded, later runs retry.

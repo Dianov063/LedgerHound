@@ -1,4 +1,4 @@
-import type { CreateEmailOptions } from 'resend';
+import type { EmailMessage } from '@/lib/email-message';
 import { EMAIL_TEMPLATES_ES } from './email-templates/templates';
 import logger from './logger';
 
@@ -17,7 +17,7 @@ export function buildReportEmail(
   locale?: string,
   country?: string,
   pdfSha256?: string,
-): CreateEmailOptions {
+): EmailMessage {
   const shortAddr = `${walletAddress.slice(0, 8)}...${walletAddress.slice(-6)}`;
   const isEs = locale === 'es';
 
@@ -56,7 +56,7 @@ export function buildReportEmail(
     .join('');
 
   return {
-    from: process.env.RESEND_FROM_EMAIL || 'LedgerHound <noreply@ledgerhound.vip>',
+    from: process.env.EMAIL_FROM || 'LedgerHound <noreply@ledgerhound.vip>',
     to: email,
     subject: `Your LedgerHound Forensic Report is Ready — ${caseId}`,
     html: `

@@ -17,8 +17,8 @@ export async function GET(request: NextRequest) {
       hasWebhookSecret: !!process.env.STRIPE_WEBHOOK_SECRET,
     },
     email: {
-      transport: process.env.EMAIL_TRANSPORT || 'resend',
-      hasApiKey: !!process.env.RESEND_API_KEY,
+      transport: process.env.EMAIL_TRANSPORT || 'mailhub',
+      hasApiKey: !!process.env.MAILHUB_API_KEY,
       hasMailHubApiKey: !!process.env.MAILHUB_API_KEY,
     },
     admin: {

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { getJson, putJson, resetS3, s3Faults, s3Store } from './helpers/aws-s3-mock';
-import { resetResend, sentEmails } from './helpers/resend-mock';
+import { resetMailHub, sentEmails } from './helpers/mailhub-mock';
 import { resetStripe } from './helpers/stripe-mock';
 import { seedSnapshot } from './helpers/purchase';
 import { POST as webhook } from '@/app/api/webhook/route';
@@ -25,7 +25,7 @@ const gen = vi.hoisted(() => ({
 vi.mock('@/lib/generateReport', () => ({ generateReport: gen.report }));
 vi.mock('@/lib/generateEmergencyPack', () => ({ generateEmergencyPack: gen.pack }));
 vi.mock('@/lib/reports-log', () => ({ getReports: gen.reports, logReport: vi.fn() }));
-vi.mock('resend', () => import('./helpers/resend-mock'));
+vi.mock('@/lib/idempotent-email', async original => {const actual=await original<typeof import('@/lib/idempotent-email')>();const helper=await import('./helpers/mailhub-mock');return helper.mockMailHubModule(actual);});
 vi.mock('@aws-sdk/s3-request-presigner', () => ({ getSignedUrl: async () => 'https://signed.example/x' }));
 
 const EVENT_ID = 'evt_test_0001';
@@ -80,7 +80,7 @@ function seedFrozenReport(caseId: string, summary: Record<string, unknown> = { i
   s3Store.set(`reports/${caseId}.pdf`, { body: '%PDF-FROZEN', bytes: Buffer.from('%PDF-FROZEN'), modified: new Date(), input: { Metadata: { sha256: 'sha' } } });
   putJson(`reports/${caseId}.delivery.json`, {
     caseId, pdfKey: `reports/${caseId}.pdf`, pdfSha256: 'sha', downloadUrl: 'https://signed.example/x', frozenAt: 'earlier',
-    email: { payload: { from: 'a@x.test', to: 'buyer@example.com', subject: 'Report', html: '<p>r</p>' }, attachments: [{ filename: 'r.pdf', pdf: true }], idempotencyKey: `ledgerhound:report:${PAYMENT}` },
+    email: { transport: 'mailhub', payload: { from: 'a@x.test', to: 'buyer@example.com', subject: 'Report', html: '<p>r</p>' }, attachments: [{ filename: 'r.pdf', pdf: true }], idempotencyKey: `ledgerhound:report:${PAYMENT}` },
     log: { walletAddress: '0xabc', email: 'buyer@example.com', network: 'eth', stripePaymentId: PAYMENT, amount: 4900 },
     summary,
   });
@@ -89,14 +89,14 @@ function seedFrozenReport(caseId: string, summary: Record<string, unknown> = { i
 beforeEach(() => {
   resetS3();
   resetStripe();
-  resetResend();
+  resetMailHub();
   __resetBackgroundTasksForTests();
   gen.report.mockReset().mockResolvedValue({ caseId: 'LH-TEST', identifiedEntities: [] });
   gen.pack.mockReset().mockResolvedValue({ templates: [] });
   gen.reports.mockReset().mockResolvedValue([]);
   process.env.STRIPE_WEBHOOK_SECRET = 'whsec_test';
   process.env.CRON_SECRET = 'cron-secret-for-tests';
-  for (const k of ['STRIPE_SECRET_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_S3_BUCKET', 'RESEND_API_KEY', 'ADMIN_PASSWORD']) process.env[k] = 'test';
+  for (const k of ['STRIPE_SECRET_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_S3_BUCKET', 'MAILHUB_API_KEY', 'ADMIN_PASSWORD']) process.env[k] = 'test';
 });
 
 const settle = () => drainBackgroundTasks(5_000);
@@ -431,6 +431,22 @@ describe('payment owner is not the right to run', () => {
 });
 
 describe('forensic report retries', () => {
+  it.each([undefined, 'retired-provider'])('parks a frozen report with unconfirmed transport %s without sending or rebuilding', async transport => {
+    seedFrozenReport(REPORT_CASE);
+    const key = `reports/${REPORT_CASE}.delivery.json`;
+    const frozen = getJson<{email: {transport?: string}}>(key)!;
+    frozen.email.transport = transport;
+    putJson(key, frozen);
+    const original = getJson(key);
+    seedJob({reportCaseId: REPORT_CASE, status: 'running', attempts: 1, startedAt: new Date(Date.now() - STALE_RUNNING_MS - 60_000).toISOString()});
+    const result = await resumeStaleJobs();
+    expect(result.manualReview).toBe(1);
+    expect(getJson(`webhook-jobs/manual-review/${EVENT_ID}.json`)).not.toBeNull();
+    expect(getJson(jobKey())).toBeNull();
+    expect(getJson(key)).toEqual(original);
+    expect(sentEmails).toHaveLength(0);
+    expect(gen.report).not.toHaveBeenCalled();
+  });
   it('reuses one report case id and idempotency key across attempts', async () => {
     gen.report.mockRejectedValueOnce(new Error('Report not delivered (uploaded=true, emailed=false)'));
     await deliver();
@@ -447,8 +463,8 @@ describe('forensic report retries', () => {
 
   it('a frozen report whose email failed is re-sent from the frozen version on retry', async () => {
     seedFrozenReport(REPORT_CASE);
-    const { resendFailures } = await import('./helpers/resend-mock');
-    resendFailures.push({ name: 'application_error', message: 'down' });
+    const { mailFailures } = await import('./helpers/mailhub-mock');
+    mailFailures.push({ name: 'application_error', message: 'down' });
     seedJob({ reportCaseId: REPORT_CASE, status: 'running', attempts: 1, startedAt: new Date(Date.now() - STALE_RUNNING_MS - 60_000).toISOString() });
     await resumeStaleJobs();
     expect(sentEmails).toHaveLength(0);

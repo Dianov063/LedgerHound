@@ -15,7 +15,7 @@ import { resumeStaleJobs } from '@/lib/webhook-job-runner';
 
 vi.mock('@aws-sdk/client-s3', () => import('./helpers/aws-s3-mock'));
 vi.mock('stripe', () => import('./helpers/stripe-mock'));
-vi.mock('resend', () => import('./helpers/resend-mock'));
+vi.mock('@/lib/idempotent-email', async original => {const actual=await original<typeof import('@/lib/idempotent-email')>();const helper=await import('./helpers/mailhub-mock');return helper.mockMailHubModule(actual);});
 vi.mock('@/lib/rate-limit', () => ({ checkRateLimit: async () => ({ success: true }), hasUpstash: false }));
 vi.mock('@/lib/logger', () => ({ default: { info() {}, warn() {}, error() {} } }));
 const gen = vi.hoisted(() => ({ report: vi.fn() }));

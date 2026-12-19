@@ -16,8 +16,7 @@ const REQUIRED_ENV = [
 ] as const;
 
 function missingEmailConfiguration(): string[] {
-  const transport = (process.env.EMAIL_TRANSPORT || 'resend').toLowerCase();
-  if (transport === 'resend') return isEmailDeliveryConfigured() ? [] : ['RESEND_API_KEY'];
+  const transport = (process.env.EMAIL_TRANSPORT || 'mailhub').toLowerCase();
   if (transport === 'mailhub') return isEmailDeliveryConfigured() ? [] : ['MAILHUB_API_KEY'];
   if (transport === 'log') return isEmailDeliveryConfigured() ? [] : ['EMAIL_TRANSPORT'];
   return ['EMAIL_TRANSPORT'];

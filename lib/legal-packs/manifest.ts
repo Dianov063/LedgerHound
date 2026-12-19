@@ -1,5 +1,5 @@
 import { S3Client, GetObjectCommand, ListObjectsV2Command, PutObjectCommand } from '@aws-sdk/client-s3';
-import type { CreateEmailOptions } from 'resend';
+import type { EmailMessage } from '@/lib/email-message';
 import type { EmailTransport } from '@/lib/idempotent-email';
 import { ManualReviewError, RetryableReadError } from '@/lib/purchase-snapshot';
 
@@ -15,7 +15,7 @@ export interface PackManifest {
   caseId: string;
   createdAt: string;
   documents: { type: string; label: string; key: string; url: string }[];
-  email: CreateEmailOptions;
+  email: EmailMessage;
   /** Missing only on manifests written before selectable transports existed. */
   emailTransport?: EmailTransport;
   /** Payment the pack was built for; missing on manifests written before purchase snapshots. */

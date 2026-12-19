@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { getJson, resetS3, s3Store } from './helpers/aws-s3-mock';
-import { resetResend, sentEmails } from './helpers/resend-mock';
+import { resetMailHub, sentEmails } from './helpers/mailhub-mock';
 import { resetStripe, stripeSessions } from './helpers/stripe-mock';
 import { __resetCaseAccessCacheForTests } from '@/lib/emergency-case-access';
 import { generateEmergencyPack, preservationLetterName } from '@/lib/generateEmergencyPack';
@@ -11,7 +11,7 @@ import { GET as status } from '@/app/api/emergency/status/route';
 
 vi.mock('@aws-sdk/client-s3', () => import('./helpers/aws-s3-mock'));
 vi.mock('stripe', () => import('./helpers/stripe-mock'));
-vi.mock('resend', () => import('./helpers/resend-mock'));
+vi.mock('@/lib/idempotent-email', async original => {const actual=await original<typeof import('@/lib/idempotent-email')>();const helper=await import('./helpers/mailhub-mock');return helper.mockMailHubModule(actual);});
 vi.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: async (_client: unknown, cmd: { input: { Key: string } }) => `https://signed.example/${cmd.input.Key}`,
 }));
@@ -68,11 +68,11 @@ const input = () => ({
 beforeEach(() => {
   rendered.length = 0;
   resetS3();
-  resetResend();
+  resetMailHub();
   resetStripe();
   __resetCaseAccessCacheForTests();
-  process.env.EMAIL_TRANSPORT = 'resend';
-  process.env.RESEND_API_KEY = 're_test';
+  process.env.EMAIL_TRANSPORT = 'mailhub';
+  process.env.MAILHUB_API_KEY = 'mh_test';
 });
 
 describe('Emergency Pack belongs to one payment', () => {

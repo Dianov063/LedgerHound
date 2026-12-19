@@ -6,7 +6,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { NextRequest } from 'next/server';
 import { getJson, putJson, resetS3, s3Calls, s3Faults, s3Store } from './helpers/aws-s3-mock';
-import { resetResend, sentEmails } from './helpers/resend-mock';
+import { resetMailHub, sentEmails } from './helpers/mailhub-mock';
 import { createSession, expireSession, resetStripe, stripeSessions } from './helpers/stripe-mock';
 import { seedSnapshot } from './helpers/purchase';
 import { createCaseSecret } from '@/lib/emergency-case-access';
@@ -28,7 +28,7 @@ import { logOrders } from '@/scripts/cron-runner.mjs';
 
 vi.mock('@aws-sdk/client-s3', () => import('./helpers/aws-s3-mock'));
 vi.mock('stripe', () => import('./helpers/stripe-mock'));
-vi.mock('resend', () => import('./helpers/resend-mock'));
+vi.mock('@/lib/idempotent-email', async original => {const actual=await original<typeof import('@/lib/idempotent-email')>();const helper=await import('./helpers/mailhub-mock');return helper.mockMailHubModule(actual);});
 vi.mock('@aws-sdk/s3-request-presigner', () => ({ getSignedUrl: async () => 'https://signed.example/x' }));
 vi.mock('@/lib/rate-limit', () => ({
   checkRateLimit: async () => ({ success: true, remaining: 99, backend: 'memory' }),
@@ -105,7 +105,7 @@ const failReads = (prefix: string, name = 'ServiceUnavailable', status = 503) =>
 beforeEach(() => {
   resetS3();
   resetStripe();
-  resetResend();
+  resetMailHub();
   __resetBackgroundTasksForTests();
   __resetOrderHealthCacheForTests();
   gen.report.mockReset().mockResolvedValue({ caseId: 'LH-TEST', identifiedEntities: [] });
@@ -114,7 +114,7 @@ beforeEach(() => {
   process.env.CRON_SECRET = 'cron-secret-for-tests';
   process.env.ADMIN_PASSWORD = ADMIN;
   delete process.env.EMAIL_TRANSPORT;
-  for (const k of ['STRIPE_SECRET_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_S3_BUCKET', 'RESEND_API_KEY']) process.env[k] = 'test';
+  for (const k of ['STRIPE_SECRET_KEY', 'AWS_ACCESS_KEY_ID', 'AWS_SECRET_ACCESS_KEY', 'AWS_S3_BUCKET', 'MAILHUB_API_KEY']) process.env[k] = 'test';
   const owner = createCaseSecret();
   ownerSecret = owner.secret;
   putJson(`emergency-cases/${CASE}.json`, { caseId: CASE, ownerSecretHash: owner.hash, email: 'buyer@example.com', analysis: { recoveryScore: 1 } });

@@ -100,7 +100,7 @@ export async function POST(req: NextRequest) {
 
       // 1. Email to LedgerHound (admin / matching team)
       await sendEmail({
-        from: process.env.RESEND_FROM_EMAIL || 'LedgerHound <noreply@ledgerhound.vip>',
+        from: process.env.EMAIL_FROM || 'LedgerHound <noreply@ledgerhound.vip>',
         to: 'contact@ledgerhound.vip',
         replyTo: fromEmail,
         subject: `[${urgencyLabel}] New contact request for ${inv.name}`,
@@ -123,7 +123,7 @@ export async function POST(req: NextRequest) {
 </div>`;
 
         await sendEmail({
-          from: process.env.RESEND_FROM_EMAIL || 'LedgerHound <noreply@ledgerhound.vip>',
+          from: process.env.EMAIL_FROM || 'LedgerHound <noreply@ledgerhound.vip>',
           to: inv.email,
           replyTo: fromEmail,
           subject: `[LedgerHound Network] New case lead from ${fromName}`,
@@ -133,7 +133,7 @@ export async function POST(req: NextRequest) {
 
       // 3. Confirmation to the client
       await sendEmail({
-        from: process.env.RESEND_FROM_EMAIL || 'LedgerHound <noreply@ledgerhound.vip>',
+        from: process.env.EMAIL_FROM || 'LedgerHound <noreply@ledgerhound.vip>',
         to: fromEmail,
         subject: 'Your request has been received — LedgerHound',
         html: `<div style="font-family: -apple-system, sans-serif; max-width: 600px; padding: 20px;">

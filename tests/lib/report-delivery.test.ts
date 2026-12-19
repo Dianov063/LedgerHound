@@ -1,13 +1,13 @@
 // @vitest-environment node
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { getJson, resetS3, s3Faults, s3Store } from '../api/helpers/aws-s3-mock';
-import { resendFailures, resetResend, sentEmails } from '../api/helpers/resend-mock';
+import { getJson, putJson, resetS3, s3Faults, s3Store } from '../api/helpers/aws-s3-mock';
+import { mailFailures, resetMailHub, sentEmails, useRealMailHubTransport } from '../api/helpers/mailhub-mock';
 import { ReportDeliveryError, createReportCaseId, deliverReport, type DeliverReportInput } from '@/lib/report-delivery';
 import { EmailNotSentError, sendEmailOnce } from '@/lib/idempotent-email';
 import type { ReportLogEntry } from '@/lib/reports-log';
 
 vi.mock('@aws-sdk/client-s3', () => import('../api/helpers/aws-s3-mock'));
-vi.mock('resend', () => import('../api/helpers/resend-mock'));
+vi.mock('@/lib/idempotent-email', async original => {const actual=await original<typeof import('@/lib/idempotent-email')>();const helper=await import('../api/helpers/mailhub-mock');return helper.mockMailHubModule(actual);});
 vi.mock('@aws-sdk/s3-request-presigner', () => ({
   getSignedUrl: async (_c: unknown, cmd: { input: { Key: string } }) => `https://signed.example/${cmd.input.Key}`,
 }));
@@ -44,22 +44,22 @@ const failLogOnce = () => {
 
 beforeEach(() => {
   resetS3();
-  resetResend();
-  process.env.EMAIL_TRANSPORT = 'resend';
-  process.env.RESEND_API_KEY = 're_test';
+  resetMailHub();
+  process.env.EMAIL_TRANSPORT = 'mailhub';
+  process.env.MAILHUB_API_KEY = 'mh_test';
   process.env.MAILHUB_API_KEY = 'mh_test';
 });
 
 afterEach(() => {
   vi.unstubAllGlobals();
-  process.env.EMAIL_TRANSPORT = 'resend';
+  process.env.EMAIL_TRANSPORT = 'mailhub';
   delete process.env.MAILHUB_API_URL;
 });
 
 describe('deliverReport success criterion', () => {
   it('never reports success when both channels fail, and logs nothing', async () => {
     failUpload();
-    resendFailures.push({ name: 'application_error', message: 'down' });
+    mailFailures.push({ name: 'application_error', message: 'down' });
     const err = await deliverReport(input()).catch((e) => e);
     expect(err).toBeInstanceOf(ReportDeliveryError);
     expect(err).toMatchObject({ uploaded: false, emailed: false });
@@ -67,15 +67,15 @@ describe('deliverReport success criterion', () => {
     expect(sentEmails).toHaveLength(0);
   });
 
-  it('a Resend error object (not an exception) counts as not delivered', async () => {
-    resendFailures.push({ name: 'validation_error', message: 'Invalid `to` field' });
+  it('a MailHub refusal counts as not delivered', async () => {
+    mailFailures.push({ name: 'validation_error', message: 'Invalid `to` field' });
     const err = await deliverReport(input()).catch((e) => e);
     expect(err).toMatchObject({ uploaded: true, emailed: false });
     expect(entries()).toEqual([expect.objectContaining({ caseId: input().caseId, emailed: false })]);
   });
 
   it('upload ok but email failed: retry sends once and updates the same log entry', async () => {
-    resendFailures.push({ name: 'rate_limit_exceeded', message: 'slow down' });
+    mailFailures.push({ name: 'rate_limit_exceeded', message: 'slow down' });
     await expect(deliverReport(input())).rejects.toBeInstanceOf(ReportDeliveryError);
     await deliverReport(input());
     expect(sentEmails).toHaveLength(1);
@@ -96,7 +96,7 @@ describe('deliverReport success criterion', () => {
   });
 
   it('a retry never replaces the stored PDF, hash or email with a new rendering', async () => {
-    resendFailures.push({ name: 'application_error', message: 'down' });
+    mailFailures.push({ name: 'application_error', message: 'down' });
     await expect(deliverReport(input({ buf: Buffer.from('%PDF-FIRST'), pdfSha256: 'sha-first' }))).rejects.toBeInstanceOf(ReportDeliveryError);
     await deliverReport(input({ buf: Buffer.from('%PDF-SECOND'), pdfSha256: 'sha-second' }));
     expect(s3Store.get(`reports/${input().caseId}.pdf`)?.body).toBe('%PDF-FIRST');
@@ -161,8 +161,8 @@ describe('sendEmailOnce', () => {
     expect(sentEmails).toHaveLength(1);
   });
 
-  it('throws on any other Resend error', async () => {
-    resendFailures.push({ name: 'invalid_from_address', message: 'bad from' });
+  it('throws on any other MailHub error', async () => {
+    mailFailures.push({ name: 'invalid_from_address', message: 'bad from' });
     await expect(sendEmailOnce(mail('x'), 'k2')).rejects.toBeInstanceOf(EmailNotSentError);
   });
 
@@ -173,35 +173,24 @@ describe('sendEmailOnce', () => {
   });
 });
 
-describe('frozen email transport', () => {
-  it('keeps a report on Resend when env switches to MailHub before retry', async () => {
-    resendFailures.push({ name: 'application_error', message: 'temporary failure' });
-    await expect(deliverReport(input())).rejects.toBeInstanceOf(ReportDeliveryError);
-
-    process.env.EMAIL_TRANSPORT = 'mailhub';
-    const fetchMock = vi.fn();
-    vi.stubGlobal('fetch', fetchMock);
-    await deliverReport(input());
-
-    expect(sentEmails).toHaveLength(1);
-    expect(fetchMock).not.toHaveBeenCalled();
-    expect(getJson<{ email: { transport?: string } }>(`reports/${input().caseId}.delivery.json`)?.email.transport).toBe('resend');
-  });
-
-  it('keeps a report on MailHub when env switches to Resend before retry', async () => {
-    process.env.EMAIL_TRANSPORT = 'mailhub';
-    process.env.MAILHUB_API_URL = 'https://mailhub.example';
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'temporarily_unavailable' }), { status: 503 }))
-      .mockResolvedValueOnce(new Response(JSON.stringify({ id: 'email_retry', status: 'QUEUED' }), { status: 202 }));
-    vi.stubGlobal('fetch', fetchMock);
-
-    await expect(deliverReport(input())).rejects.toBeInstanceOf(ReportDeliveryError);
-    process.env.EMAIL_TRANSPORT = 'resend';
-    await deliverReport(input());
-
-    expect(fetchMock).toHaveBeenCalledTimes(2);
-    expect(sentEmails).toHaveLength(0);
-    expect(getJson<{ email: { transport?: string } }>(`reports/${input().caseId}.delivery.json`)?.email.transport).toBe('mailhub');
-  });
+describe('frozen MailHub-only delivery',()=>{
+ it('does not reroute a pending retired provider to MailHub',async()=>{
+  mailFailures.push({name:'temporary_failure',message:'down'});
+  await expect(deliverReport(input())).rejects.toBeInstanceOf(ReportDeliveryError);
+  const key=`reports/${input().caseId}.delivery.json`,frozen=getJson<any>(key);frozen.email.transport='retired-provider';putJson(key,frozen);
+  const before=s3Store.get(key)?.body;
+  await expect(deliverReport(input())).rejects.toMatchObject({code:'frozen_email_transport_unavailable'});
+  expect(sentEmails).toHaveLength(0);expect(s3Store.get(key)?.body).toBe(before);
+ });
+ it('never guesses the transport of a legacy pending frozen message',async()=>{
+  mailFailures.push({name:'temporary_failure',message:'down'});await expect(deliverReport(input())).rejects.toBeInstanceOf(ReportDeliveryError);
+  const key=`reports/${input().caseId}.delivery.json`,frozen=getJson<any>(key);delete frozen.email.transport;putJson(key,frozen);
+  await expect(deliverReport(input())).rejects.toMatchObject({code:'frozen_email_transport_unavailable'});expect(sentEmails).toHaveLength(0);
+ });
+ it('keeps an explicitly frozen MailHub message on its transport after env drift',async()=>{
+  useRealMailHubTransport();process.env.MAILHUB_API_URL='https://mailhub.example';
+  const wire=vi.fn().mockResolvedValueOnce(new Response(JSON.stringify({error:'temporarily_unavailable'}),{status:503})).mockResolvedValueOnce(new Response(JSON.stringify({id:'mail_retry',status:'QUEUED'}),{status:202}));vi.stubGlobal('fetch',wire);
+  await expect(deliverReport(input())).rejects.toBeInstanceOf(ReportDeliveryError);process.env.EMAIL_TRANSPORT='retired-provider';await deliverReport(input());
+  expect(wire).toHaveBeenCalledTimes(2);expect(getJson<any>(`reports/${input().caseId}.delivery.json`)?.email.transport).toBe('mailhub');
+ });
 });
