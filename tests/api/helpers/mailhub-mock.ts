@@ -16,7 +16,10 @@ export function mockMailHubModule(actual:Actual){
   if(actual.getEmailTransport(options?.transport)==='log')return 'logged';
   const failure=mailFailures.shift();if(failure)throw new actual.EmailNotSentError(failure.name,failure.message);
   const fingerprint=createHash('sha256').update(JSON.stringify({...payload,attachments:payload.attachments?.map(a=>({...a,content:createHash('sha256').update(a.content).digest('hex')}))})).digest('hex');
-  if(key&&accepted.has(key))return 'already-sent';
+  if(key&&accepted.has(key)){
+   if(accepted.get(key)!==fingerprint)throw new actual.EmailNotSentError('idempotency_key_conflict','Different payload under the same key');
+   return 'already-sent';
+  }
   if(key)accepted.set(key,fingerprint);
   sentEmails.push({...payload,attachments:payload.attachments?.map(a=>({...a,content:typeof a.content==='string'?a.content:Buffer.from(a.content)}))});
   return 'sent';

@@ -80,9 +80,10 @@ park in manual-review. New digests also record `mailhub`; already-delivered lega
 digest records remain skipped, while ambiguous pending records are not resent.
 Do not edit a frozen record or generate a new key to force a retry.
 
-MailHub409 remains the established `already-sent` result for frozen transactional
-messages; a suppression is not acceptance. MCP sign-in codes treat a conflict as
-unconfirmed, retaining their durable send fence. API acceptance is not MX delivery
+MailHub returns HTTP202 and the original id for an identical replay. HTTP409 is
+a content conflict and must never mark the new payload delivered. A suppression
+is not acceptance. MCP sign-in codes keep their durable send fence on a conflict.
+API acceptance is not MX delivery
 or Inbox placement. The timeout covers response headers and body, errors omit
 provider reply details, and no automatic provider switch is possible.
 

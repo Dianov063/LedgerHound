@@ -150,6 +150,10 @@ export async function sendMailHubMessage(payload: EmailMessage, idempotencyKey: 
   } finally { clearTimeout(timer); }
 
   if (response.status === 202) {
+    if (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(body.id) ||
+        body.status !== undefined && (typeof body.status !== 'string' || !/^[a-z_]{1,32}$/i.test(body.status))) {
+      throw new EmailNotSentError('mailhub_response_error', 'MailHub acceptance was not confirmed');
+    }
     logger.info({ transport: 'mailhub', emailId: body.id, status: body.status }, '[email] MailHub accepted email');
     return 'sent';
   }
@@ -159,9 +163,7 @@ export async function sendMailHubMessage(payload: EmailMessage, idempotencyKey: 
     logger.warn({ transport: 'mailhub', code }, '[email] Recipient is suppressed; no retry');
     return 'suppressed';
   }
-  if (response.status === 409 && code === 'idempotency_key_conflict') {
-    logger.warn({ transport: 'mailhub', code }, '[email] MailHub already accepted this idempotency key');
-    return 'already-sent';
-  }
+  // An identical replay returns the stored response with HTTP202 and the same id.
+  // HTTP409 explicitly rejects a DIFFERENT payload under an existing key.
   throw new EmailNotSentError(code, `MailHub returned HTTP ${response.status}`);
 }

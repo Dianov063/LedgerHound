@@ -155,9 +155,9 @@ describe('deliverReport success criterion', () => {
 describe('sendEmailOnce', () => {
   const mail = (subject: string) => ({ from: 'a@x.test', to: 'b@x.test', subject, text: 'x' });
 
-  it('treats a reused key with a different body as already sent, without sending', async () => {
+  it('refuses a reused key with a different body without sending the new message', async () => {
     expect(await sendEmailOnce(mail('first'), 'k1')).toBe('sent');
-    expect(await sendEmailOnce(mail('regenerated links'), 'k1')).toBe('already-sent');
+    await expect(sendEmailOnce(mail('regenerated links'), 'k1')).rejects.toMatchObject({code:'idempotency_key_conflict'});
     expect(sentEmails).toHaveLength(1);
   });
 
